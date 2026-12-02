@@ -7,6 +7,7 @@
 import re
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -153,3 +154,41 @@ class OrderAdminOut(BaseModel):
     created_at: datetime
     total_amount: Decimal
     email_sent: bool
+    item_count: int
+    status: Literal["new", "processing", "completed", "cancelled"]
+
+
+class OrderPageOut(BaseModel):
+    items: list[OrderAdminOut]
+    total_count: int
+    new_count: int
+
+
+class OrderCountsOut(BaseModel):
+    new_count: int
+
+
+class OrderStatusUpdate(BaseModel):
+    status: Literal["new", "processing", "completed", "cancelled"]
+
+
+class OrderDetailItemOut(BaseModel):
+    product_id: int
+    product_name: str
+    product_image_url: str | None
+    quantity: int
+    price: Decimal
+    line_total: Decimal
+
+
+class OrderDetailOut(BaseModel):
+    id: int
+    client_name: str
+    phone: str
+    comment: str
+    created_at: datetime
+    status: Literal["new", "processing", "completed", "cancelled"]
+    email_sent: bool
+    total_quantity: int
+    total_amount: Decimal
+    items: list[OrderDetailItemOut]

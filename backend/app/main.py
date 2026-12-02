@@ -3,14 +3,18 @@ import hashlib
 import hmac
 import json
 import logging
+import re
+import uuid
 from decimal import Decimal
+from typing import Literal
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import inspect, select, text
+from sqlalchemy import func, inspect, or_, select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from . import models, schemas
 from .database import BASE_DIR, Base, engine, get_db
@@ -23,6 +27,8 @@ from .security import (
     require_admin,
     verify_password,
 )
+
+ORDER_PDF_DIR = BASE_DIR / "private" / "order-pdfs"
 
 def migrate_order_schema(database_engine=engine):
     """Create missing tables and add the new order metadata to existing SQLite files."""
@@ -37,6 +43,26 @@ def migrate_order_schema(database_engine=engine):
             connection.execute(text("ALTER TABLE orders ADD COLUMN request_hash VARCHAR(64)"))
         if "email_sent" not in order_columns:
             connection.execute(text("ALTER TABLE orders ADD COLUMN email_sent BOOLEAN NOT NULL DEFAULT 0"))
+        if "client_name_search" not in order_columns:
+            connection.execute(text("ALTER TABLE orders ADD COLUMN client_name_search VARCHAR(200)"))
+        if "phone_search" not in order_columns:
+            connection.execute(text("ALTER TABLE orders ADD COLUMN phone_search VARCHAR(50)"))
+        if "pdf_path" not in order_columns:
+            connection.execute(text("ALTER TABLE orders ADD COLUMN pdf_path VARCHAR(500)"))
+        old_rows = connection.execute(text(
+            "SELECT id, shop_name, phone FROM orders "
+            "WHERE client_name_search IS NULL OR phone_search IS NULL"
+        )).all()
+        for order_id, client_name, phone in old_rows:
+            connection.execute(text(
+                "UPDATE orders SET client_name_search=:name, phone_search=:phone "
+                "WHERE id=:id"
+            ), {
+                "id": order_id,
+                "name": (client_name or "").casefold(),
+                "phone": re.sub(r"\D", "", phone or ""),
+            })
+        connection.execute(text("UPDATE orders SET status='completed' WHERE status='done'"))
         connection.execute(text(
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_orders_idempotency_key "
             "ON orders (idempotency_key)"
@@ -237,15 +263,40 @@ def _order_response(
     )
 
 
+def _saved_order_pdf(order: models.Order, db: Session):
+    """Return a private, persisted PDF; create it once when no copy exists yet."""
+    ORDER_PDF_DIR.mkdir(parents=True, exist_ok=True)
+    pdf_path = ORDER_PDF_DIR / f"order_{order.id:06d}.pdf"
+    relative_path = pdf_path.name
+
+    if not pdf_path.is_file():
+        pdf_data = generate_order_pdf(order)
+        temporary_path = pdf_path.with_name(f".{pdf_path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            temporary_path.write_bytes(pdf_data)
+            temporary_path.replace(pdf_path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+
+    if order.pdf_path != relative_path:
+        order.pdf_path = relative_path
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+    return pdf_path
+
+
 def _deliver_order_pdf(
     order: models.Order, db: Session, *, resend: bool = False
 ) -> tuple[bool, bool, str]:
     if order.email_sent and not resend:
         return True, True, "PDF уже отправлен администратору."
     try:
-        pdf_data = generate_order_pdf(order)
+        pdf_data = _saved_order_pdf(order, db).read_bytes()
     except Exception:
-        logger.exception("PDF generation failed for order %s", order.id)
+        logger.exception("PDF generation or storage failed for order %s", order.id)
         return False, False, "Заявка сохранена, но PDF не удалось сформировать. Администратор может повторить отправку."
     try:
         send_order_email(order, pdf_data)
@@ -312,6 +363,8 @@ def create_order(
         comment=data.comment,
         idempotency_key=idempotency_key,
         request_hash=_request_hash(data) if idempotency_key else None,
+        client_name_search=(data.client_name or data.shop_name or "").casefold(),
+        phone_search=re.sub(r"\D", "", data.phone),
     )
     for requested_item in data.items:
         product = products[requested_item.product_id]
@@ -340,20 +393,149 @@ def create_order(
     return _order_response(order, pdf_generated=pdf_generated, notification_message=message)
 
 
-@app.get("/admin/orders", response_model=list[schemas.OrderAdminOut])
+@app.get("/admin/orders", response_model=schemas.OrderPageOut)
 def list_admin_orders(
+    search: str | None = Query(default=None, max_length=100),
+    status: Literal["new", "processing", "completed", "cancelled"] | None = None,
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     _admin: str = Depends(require_admin),
 ):
-    orders = db.scalars(select(models.Order).order_by(models.Order.created_at.desc())).all()
-    return [schemas.OrderAdminOut(
+    statement = select(models.Order)
+    count_statement = select(func.count()).select_from(models.Order)
+    filters = []
+    if status:
+        filters.append(models.Order.status == status)
+    normalized_search = (search or "").strip()
+    if normalized_search:
+        search_terms = [models.Order.client_name_search.contains(normalized_search.casefold())]
+        phone_digits = re.sub(r"\D", "", normalized_search)
+        if phone_digits:
+            search_terms.append(models.Order.phone_search.contains(phone_digits))
+        if normalized_search.isdigit() and len(normalized_search) <= 18:
+            search_terms.append(models.Order.id == int(normalized_search))
+        filters.append(or_(*search_terms))
+    if filters:
+        statement = statement.where(*filters)
+        count_statement = count_statement.where(*filters)
+
+    total_count = db.scalar(count_statement) or 0
+    new_count = db.scalar(select(func.count()).select_from(models.Order).where(
+        models.Order.status == "new"
+    )) or 0
+    orders = db.scalars(
+        statement.options(selectinload(models.Order.items))
+        .order_by(models.Order.created_at.desc(), models.Order.id.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    return schemas.OrderPageOut(
+        items=[schemas.OrderAdminOut(
+            id=order.id,
+            client_name=order.shop_name,
+            phone=order.phone,
+            created_at=order.created_at,
+            total_amount=_order_total(order),
+            email_sent=order.email_sent,
+            item_count=sum(item.quantity for item in order.items),
+            status=order.status,
+        ) for order in orders],
+        total_count=total_count,
+        new_count=new_count,
+    )
+
+
+@app.get("/admin/orders/counts", response_model=schemas.OrderCountsOut)
+def admin_order_counts(
+    db: Session = Depends(get_db),
+    _admin: str = Depends(require_admin),
+):
+    return schemas.OrderCountsOut(
+        new_count=db.scalar(select(func.count()).select_from(models.Order).where(
+            models.Order.status == "new"
+        )) or 0
+    )
+
+
+def _order_detail(order: models.Order) -> schemas.OrderDetailOut:
+    return schemas.OrderDetailOut(
         id=order.id,
         client_name=order.shop_name,
         phone=order.phone,
+        comment=order.comment,
         created_at=order.created_at,
-        total_amount=_order_total(order),
+        status=order.status,
         email_sent=order.email_sent,
-    ) for order in orders]
+        total_quantity=sum(item.quantity for item in order.items),
+        total_amount=_order_total(order),
+        items=[schemas.OrderDetailItemOut(
+            product_id=item.product_id,
+            product_name=item.product_name,
+            product_image_url=item.product.image_url if item.product else None,
+            quantity=item.quantity,
+            price=item.price,
+            line_total=Decimal(item.price) * item.quantity,
+        ) for item in order.items],
+    )
+
+
+@app.get("/admin/orders/{order_id}", response_model=schemas.OrderDetailOut)
+def get_admin_order(
+    order_id: int,
+    db: Session = Depends(get_db),
+    _admin: str = Depends(require_admin),
+):
+    order = db.scalar(
+        select(models.Order)
+        .where(models.Order.id == order_id)
+        .options(selectinload(models.Order.items).joinedload(models.OrderItem.product))
+    )
+    if order is None:
+        raise HTTPException(status_code=404, detail="Заявка не найдена")
+    return _order_detail(order)
+
+
+@app.patch("/admin/orders/{order_id}/status", response_model=schemas.OrderDetailOut)
+def update_admin_order_status(
+    order_id: int,
+    data: schemas.OrderStatusUpdate,
+    db: Session = Depends(get_db),
+    _admin: str = Depends(require_admin),
+):
+    order = db.scalar(
+        select(models.Order)
+        .where(models.Order.id == order_id)
+        .options(selectinload(models.Order.items).joinedload(models.OrderItem.product))
+    )
+    if order is None:
+        raise HTTPException(status_code=404, detail="Заявка не найдена")
+    order.status = data.status
+    db.commit()
+    db.refresh(order)
+    return _order_detail(order)
+
+
+@app.get("/admin/orders/{order_id}/pdf")
+def get_admin_order_pdf(
+    order_id: int,
+    db: Session = Depends(get_db),
+    _admin: str = Depends(require_admin),
+):
+    order = db.get(models.Order, order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Заявка не найдена")
+    try:
+        pdf_path = _saved_order_pdf(order, db)
+    except Exception:
+        db.rollback()
+        logger.exception("PDF retrieval failed for order %s", order.id)
+        raise HTTPException(status_code=500, detail="Не удалось подготовить PDF заявки") from None
+    return FileResponse(
+        pdf_path,
+        media_type="application/pdf",
+        filename=f"order_{order.id:06d}.pdf",
+    )
 
 
 @app.post("/admin/orders/{order_id}/send-email", response_model=schemas.OrderDeliveryOut)

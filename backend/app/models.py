@@ -56,6 +56,9 @@ class Order(Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(100), nullable=True)
     request_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     email_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    client_name_search: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    phone_search: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    pdf_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     items: Mapped[list["OrderItem"]] = relationship(
         back_populates="order", cascade="all, delete-orphan"

@@ -4,16 +4,39 @@
 
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router, Tabs } from "expo-router";
-import { Pressable, Text } from "react-native";
+import { DeviceEventEmitter, Pressable, Text } from "react-native";
+import { useEffect, useState } from "react";
 
 import { useSession } from "../../auth/SessionContext";
 import { useCart } from "../../cart/CartContext";
+import { fetchAdminOrderCounts } from "../../api";
 
 export default function TabsLayout() {
   // Мы внутри CartProvider (он стоит в корневом макете), поэтому можем
   // взять корзину и показать на вкладке количество позиций.
   const { positionsCount } = useCart();
-  const { role, signOut } = useSession();
+  const { role, token, signOut } = useSession();
+  const [newOrderCount, setNewOrderCount] = useState(0);
+
+  useEffect(() => {
+    if (role !== "admin" || !token) {
+      return;
+    }
+    let active = true;
+    const refreshCount = () => {
+      void fetchAdminOrderCounts(token)
+        .then((counts) => { if (active) setNewOrderCount(counts.new_count); })
+        .catch(() => undefined);
+    };
+    refreshCount();
+    const subscription = DeviceEventEmitter.addListener("adminOrdersChanged", refreshCount);
+    const timer = setInterval(refreshCount, 30_000);
+    return () => {
+      active = false;
+      subscription.remove();
+      clearInterval(timer);
+    };
+  }, [role, token]);
 
   return (
     <Tabs screenOptions={{ tabBarActiveTintColor: "#6a3df0" }}>
@@ -57,6 +80,21 @@ export default function TabsLayout() {
           tabBarBadge: positionsCount > 0 ? positionsCount : undefined,
           tabBarIcon: ({ color, size, focused }) => (
             <Ionicons name={focused ? "cart" : "cart-outline"} size={size} color={color as string} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="orders"
+        options={{
+          title: "Заявки",
+          href: role === "admin" && token ? "/orders" : null,
+          tabBarBadge: newOrderCount > 0 ? newOrderCount : undefined,
+          tabBarIcon: ({ color, size, focused }) => (
+            <Ionicons
+              name={focused ? "receipt" : "receipt-outline"}
+              size={size}
+              color={color as string}
+            />
           ),
         }}
       />

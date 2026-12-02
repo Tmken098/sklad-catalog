@@ -24,6 +24,10 @@ class OrderFlowTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         db_path = Path(self.temp_dir.name) / "orders-test.db"
+        self.pdf_dir_patcher = patch(
+            "app.main.ORDER_PDF_DIR", Path(self.temp_dir.name) / "private" / "pdfs"
+        )
+        self.pdf_dir_patcher.start()
         self.engine = create_engine(
             f"sqlite:///{db_path}", connect_args={"check_same_thread": False}
         )
@@ -54,6 +58,7 @@ class OrderFlowTests(unittest.TestCase):
     def tearDown(self):
         self.engine.dispose()
         self.temp_dir.cleanup()
+        self.pdf_dir_patcher.stop()
 
     def make_request(self, *, client_name="Айжан", phone="+996 555 123 456", items=None):
         return schemas.OrderIn(
@@ -91,6 +96,8 @@ class OrderFlowTests(unittest.TestCase):
             self.assertTrue(send.call_args.args[1].startswith(b"%PDF-"))
 
         self.assertEqual(self.order_count(), 1)
+        saved_pdf = Path(self.temp_dir.name) / "private" / "pdfs" / "order_000001.pdf"
+        self.assertTrue(saved_pdf.is_file())
         with self.Session() as db, patch("app.main.send_order_email") as send:
             retry = main.create_order(request, db, "test-idempotency-key")
             self.assertEqual(retry.id, first.id)
@@ -114,8 +121,66 @@ class OrderFlowTests(unittest.TestCase):
             self.assertEqual(first.total_amount, 40.75)
         self.assertEqual(self.order_count(), 1)
 
+    def test_admin_search_pagination_detail_status_and_saved_pdf(self):
+        with self.Session() as db, patch("app.main.send_order_email"):
+            created = main.create_order(self.make_request(), db, "admin-view-key")
+            newer = main.create_order(
+                self.make_request(client_name="Бакыт", phone="+996 700 555 555"),
+                db,
+                None,
+            )
+            product = db.get(models.Product, 1)
+            product.price = "99.00"
+            db.commit()
+
+            detail = main.get_admin_order(created.id, db, "test-admin")
+            self.assertEqual(detail.client_name, "Айжан")
+            self.assertEqual(detail.total_quantity, 5)
+            self.assertEqual(detail.total_amount, 40.75)
+            self.assertEqual(detail.items[0].price, 12.50)
+
+            updated = main.update_admin_order_status(
+                created.id,
+                schemas.OrderStatusUpdate(status="processing"),
+                db,
+                "test-admin",
+            )
+            self.assertEqual(updated.status, "processing")
+
+            page = main.list_admin_orders(None, None, 1, 0, db, "test-admin")
+            self.assertEqual(page.total_count, 2)
+            self.assertEqual(page.items[0].id, newer.id)
+            older_page = main.list_admin_orders(None, None, 1, 1, db, "test-admin")
+            self.assertEqual(older_page.items[0].id, created.id)
+            by_name = main.list_admin_orders("АЙЖАН", None, 25, 0, db, "test-admin")
+            self.assertEqual(by_name.total_count, 1)
+            self.assertEqual(by_name.items[0].id, created.id)
+            self.assertEqual(page.items[0].total_amount, 40.75)
+            self.assertEqual(page.items[0].item_count, 5)
+
+            by_phone = main.list_admin_orders("555123", None, 25, 0, db, "test-admin")
+            self.assertEqual(by_phone.total_count, 1)
+            by_number = main.list_admin_orders(str(created.id), None, 25, 0, db, "test-admin")
+            self.assertEqual(by_number.total_count, 1)
+            counts = main.admin_order_counts(db, "test-admin")
+            self.assertEqual(counts.new_count, 1)
+
+            with patch("app.main.generate_order_pdf", wraps=main.generate_order_pdf) as generate:
+                first_pdf = main.get_admin_order_pdf(created.id, db, "test-admin")
+                second_pdf = main.get_admin_order_pdf(created.id, db, "test-admin")
+                self.assertEqual(first_pdf.path, second_pdf.path)
+                generate.assert_not_called()
+
+        with self.Session() as reopened_db:
+            reopened_order = reopened_db.get(models.Order, created.id)
+            self.assertEqual(reopened_order.status, "processing")
+
     def test_admin_order_routes_require_admin_dependency(self):
-        protected_paths = {"/admin/orders", "/admin/orders/{order_id}/send-email"}
+        protected_paths = {
+            "/admin/orders", "/admin/orders/counts", "/admin/orders/{order_id}",
+            "/admin/orders/{order_id}/status", "/admin/orders/{order_id}/pdf",
+            "/admin/orders/{order_id}/send-email",
+        }
         routes = {route.path: route for route in main.app.routes if route.path in protected_paths}
         self.assertEqual(set(routes), protected_paths)
         for route in routes.values():
@@ -224,13 +289,18 @@ class OrderFlowTests(unittest.TestCase):
                 "created_at DATETIME NOT NULL)"
             ))
             connection.execute(text(
-                "INSERT INTO orders VALUES (1, 'Магазин', '+996 555 123 456', '', 'new', '2026-12-02 10:00:00')"
+                "INSERT INTO orders VALUES (1, 'Магазин', '+996 555 123 456', '', 'done', '2026-12-02 10:00:00')"
             ))
         main.migrate_order_schema(old_engine)
         columns = {column["name"] for column in inspect(old_engine).get_columns("orders")}
-        self.assertTrue({"idempotency_key", "request_hash", "email_sent"}.issubset(columns))
+        self.assertTrue({
+            "idempotency_key", "request_hash", "email_sent", "client_name_search",
+            "phone_search", "pdf_path",
+        }.issubset(columns))
         with old_engine.connect() as connection:
             self.assertEqual(connection.execute(text("SELECT shop_name FROM orders WHERE id=1")).scalar(), "Магазин")
+            self.assertEqual(connection.execute(text("SELECT status FROM orders WHERE id=1")).scalar(), "completed")
+            self.assertEqual(connection.execute(text("SELECT client_name_search FROM orders WHERE id=1")).scalar(), "магазин")
         old_engine.dispose()
 
 

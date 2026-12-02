@@ -6,7 +6,7 @@
 import { API_URL } from "./config";
 import { Platform } from "react-native";
 import type { ImagePickerAsset } from "expo-image-picker";
-import { File } from "expo-file-system";
+import { File, Paths } from "expo-file-system";
 
 // type = описание "формы" данных, как схемы Pydantic на сервере.
 // Поля совпадают с ProductOut из backend/app/schemas.py.
@@ -36,6 +36,45 @@ export type OrderReceipt = {
   email_sent: boolean;
   pdf_generated: boolean;
   notification_message: string;
+};
+
+export type OrderStatus = "new" | "processing" | "completed" | "cancelled";
+
+export type AdminOrderSummary = {
+  id: number;
+  client_name: string;
+  phone: string;
+  created_at: string;
+  total_amount: string;
+  email_sent: boolean;
+  item_count: number;
+  status: OrderStatus;
+};
+
+export type AdminOrderPage = {
+  items: AdminOrderSummary[];
+  total_count: number;
+  new_count: number;
+};
+
+export type AdminOrderDetail = {
+  id: number;
+  client_name: string;
+  phone: string;
+  comment: string;
+  created_at: string;
+  status: OrderStatus;
+  email_sent: boolean;
+  total_quantity: number;
+  total_amount: string;
+  items: {
+    product_id: number;
+    product_name: string;
+    product_image_url: string | null;
+    quantity: number;
+    price: string;
+    line_total: string;
+  }[];
 };
 
 export class ApiError extends Error {
@@ -196,4 +235,69 @@ export async function createOrder(
   });
   if (!response.ok) throw await requestError(response);
   return response.json();
+}
+
+function adminOrderHeaders(token: string): HeadersInit {
+  return { Authorization: `Bearer ${token}` };
+}
+
+export async function fetchAdminOrders(
+  token: string,
+  options: { search?: string; status?: OrderStatus; limit?: number; offset?: number } = {},
+): Promise<AdminOrderPage> {
+  const params = new URLSearchParams();
+  if (options.search?.trim()) params.set("search", options.search.trim());
+  if (options.status) params.set("status", options.status);
+  params.set("limit", String(options.limit ?? 25));
+  params.set("offset", String(options.offset ?? 0));
+  const response = await fetch(`${API_URL}/admin/orders?${params}`, {
+    headers: adminOrderHeaders(token),
+  });
+  if (!response.ok) throw await requestError(response);
+  return response.json();
+}
+
+export async function fetchAdminOrderCounts(token: string): Promise<{ new_count: number }> {
+  const response = await fetch(`${API_URL}/admin/orders/counts`, {
+    headers: adminOrderHeaders(token),
+  });
+  if (!response.ok) throw await requestError(response);
+  return response.json();
+}
+
+export async function fetchAdminOrder(token: string, id: number): Promise<AdminOrderDetail> {
+  const response = await fetch(`${API_URL}/admin/orders/${id}`, {
+    headers: adminOrderHeaders(token),
+  });
+  if (!response.ok) throw await requestError(response);
+  return response.json();
+}
+
+export async function changeAdminOrderStatus(
+  token: string,
+  id: number,
+  status: OrderStatus,
+): Promise<AdminOrderDetail> {
+  const response = await fetch(`${API_URL}/admin/orders/${id}/status`, {
+    method: "PATCH",
+    headers: { ...adminOrderHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+  if (!response.ok) throw await requestError(response);
+  return response.json();
+}
+
+export async function downloadAdminOrderPdf(token: string, id: number): Promise<File | Blob> {
+  const response = await fetch(`${API_URL}/admin/orders/${id}/pdf`, {
+    headers: adminOrderHeaders(token),
+  });
+  if (!response.ok) throw await requestError(response);
+  const filename = `order_${String(id).padStart(6, "0")}.pdf`;
+  if (Platform.OS === "web") return response.blob();
+
+  const file = new File(Paths.cache, filename);
+  if (file.exists) file.delete();
+  file.create();
+  await file.write(new Uint8Array(await response.arrayBuffer()));
+  return file;
 }
