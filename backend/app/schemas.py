@@ -6,7 +6,7 @@
 """
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class CategoryOut(BaseModel):
@@ -28,6 +28,51 @@ class ProductOut(BaseModel):
     image_url: str | None
     in_stock: bool
     category_id: int
+
+
+class ProductCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=10000)
+    price: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
+    unit: str = Field(default="шт", min_length=1, max_length=20)
+    image_url: str | None = Field(default=None, max_length=300)
+    in_stock: bool = True
+    category_id: int
+
+
+class ProductUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=10000)
+    price: Decimal | None = Field(default=None, gt=0, max_digits=10, decimal_places=2)
+    unit: str | None = Field(default=None, min_length=1, max_length=20)
+    image_url: str | None = Field(default=None, max_length=300)
+    in_stock: bool | None = None
+    category_id: int | None = None
+
+    @model_validator(mode="after")
+    def reject_null_required_fields(self):
+        required_fields = {
+            "name", "description", "price", "unit", "in_stock", "category_id"
+        }
+        for field in required_fields & self.model_fields_set:
+            if getattr(self, field) is None:
+                raise ValueError(f"Поле {field} не может быть пустым")
+        return self
+
+
+class AdminLoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class AdminTokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+
+
+class ImageUploadOut(BaseModel):
+    image_url: str
 
 
 # ---------- Создание заказа (то, что присылает приложение) ----------

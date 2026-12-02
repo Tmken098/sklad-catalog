@@ -20,20 +20,49 @@
 
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import { ActivityIndicator, View } from "react-native";
 
+import { SessionProvider, useSession } from "../auth/SessionContext";
 import { CartProvider } from "../cart/CartContext";
+
+function AppNavigator() {
+  const { role, token, loading } = useSession();
+
+  if (loading) {
+    return (
+      <View style={{ flex: 1, justifyContent: "center", backgroundColor: "#f2f2f4" }}>
+        <StatusBar style="auto" />
+        <ActivityIndicator size="large" color="#6a3df0" />
+      </View>
+    );
+  }
+
+  return (
+    <>
+      <StatusBar style="auto" />
+      <Stack>
+        <Stack.Protected guard={role === null}>
+          <Stack.Screen name="welcome" options={{ headerShown: false }} />
+        </Stack.Protected>
+        <Stack.Protected guard={role === "admin" && !token}>
+          <Stack.Screen name="admin-login" options={{ title: "Администратор" }} />
+        </Stack.Protected>
+        <Stack.Protected guard={role === "client" || (role === "admin" && !!token)}>
+          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="product/[id]" options={{ title: "Товар" }} />
+          <Stack.Screen name="admin/product-form" options={{ title: "Товар" }} />
+        </Stack.Protected>
+      </Stack>
+    </>
+  );
+}
 
 export default function RootLayout() {
   return (
-    <CartProvider>
-      <StatusBar style="auto" />
-      <Stack>
-        {/* Группа (tabs) со своими вкладками: у неё свой заголовок, поэтому
-            у стопки его прячем. */}
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        {/* Экран товара: стопка сама рисует заголовок и кнопку "назад". */}
-        <Stack.Screen name="product/[id]" options={{ title: "Товар" }} />
-      </Stack>
-    </CartProvider>
+    <SessionProvider>
+      <CartProvider>
+        <AppNavigator />
+      </CartProvider>
+    </SessionProvider>
   );
 }

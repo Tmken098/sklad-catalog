@@ -4,7 +4,8 @@
 // Заголовок "Каталог" рисует сама вкладка (см. _layout.tsx), поэтому
 // своего заголовка и SafeAreaView здесь больше нет.
 
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
+import { useFocusEffect } from "expo-router";
 import { ActivityIndicator, Button, FlatList, StyleSheet, Text, View } from "react-native";
 
 import { fetchProducts } from "../../api";
@@ -16,7 +17,7 @@ export default function CatalogScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  async function load() {
+  const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -26,11 +27,9 @@ export default function CatalogScreen() {
     } finally {
       setLoading(false);
     }
-  }
-
-  useEffect(() => {
-    load();
   }, []);
+
+  useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   if (loading) {
     return <ActivityIndicator size="large" style={styles.center} />;

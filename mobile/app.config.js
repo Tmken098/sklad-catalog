@@ -19,6 +19,15 @@ module.exports = ({ config }) => ({
   ...config,
   plugins: [
     ...(config.plugins ?? []),
+    "expo-secure-store",
+    [
+      "expo-image-picker",
+      {
+        photosPermission: "Разрешите выбрать фотографию для карточки товара.",
+        cameraPermission: false,
+        microphonePermission: false,
+      },
+    ],
     [
       // Плагин expo-build-properties правит настройки Android-проекта.
       // usesCleartextTraffic = "разрешить незащищённый http://".

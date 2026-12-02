@@ -1,5 +1,7 @@
 """Точка входа сервера. Запуск:  uvicorn app.main:app --reload --host 0.0.0.0"""
-from fastapi import Depends, FastAPI, HTTPException
+import hmac
+
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
@@ -7,6 +9,14 @@ from sqlalchemy.orm import Session
 
 from . import models, schemas
 from .database import BASE_DIR, Base, engine, get_db
+from .image_storage import ImageUploadError, MAX_IMAGE_BYTES, store_image
+from .security import (
+    TOKEN_TTL_SECONDS,
+    _settings,
+    create_admin_token,
+    require_admin,
+    verify_password,
+)
 
 # Создаёт таблицы в sklad.db, если их ещё нет. (Позже заменим на миграции
 # Alembic, но для старта этого достаточно.)
@@ -68,6 +78,111 @@ def get_product(product_id: int, db: Session = Depends(get_db)):
     if product is None:
         raise HTTPException(status_code=404, detail="Товар не найден")
     return product
+
+
+@app.post("/admin/login", response_model=schemas.AdminTokenOut)
+def admin_login(data: schemas.AdminLoginIn):
+    """Проверить учётные данные администратора и выдать короткую сессию."""
+    username, password_hash, secret = _settings()
+    password_valid = verify_password(data.password, password_hash)
+    username_valid = hmac.compare_digest(
+        data.username.encode("utf-8"), username.encode("utf-8")
+    )
+    if not (password_valid and username_valid):
+        raise HTTPException(status_code=401, detail="Неверный логин или пароль")
+    return schemas.AdminTokenOut(
+        access_token=create_admin_token(username, secret),
+        expires_in=TOKEN_TTL_SECONDS,
+    )
+
+
+@app.get("/admin/me")
+def admin_session(username: str = Depends(require_admin)):
+    """Подтвердить, что сохранённая сессия администратора ещё действительна."""
+    return {"username": username, "role": "admin"}
+
+
+@app.post("/admin/images", response_model=schemas.ImageUploadOut, status_code=201)
+def upload_product_image(
+    file: UploadFile = File(...),
+    _admin: str = Depends(require_admin),
+):
+    """Принять одно изображение multipart/form-data только от администратора."""
+    data = bytearray()
+    try:
+        while chunk := file.file.read(64 * 1024):
+            if len(data) + len(chunk) > MAX_IMAGE_BYTES:
+                raise HTTPException(status_code=413, detail="Максимальный размер изображения — 8 МБ")
+            data.extend(chunk)
+        image_url = store_image(bytes(data))
+        return schemas.ImageUploadOut(image_url=image_url)
+    except ImageUploadError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    finally:
+        file.file.close()
+
+
+@app.post("/products", response_model=schemas.ProductOut, status_code=201)
+def create_product(
+    data: schemas.ProductCreate,
+    db: Session = Depends(get_db),
+    _admin: str = Depends(require_admin),
+):
+    if db.get(models.Category, data.category_id) is None:
+        raise HTTPException(status_code=400, detail="Категория не найдена")
+    product = models.Product(**data.model_dump())
+    db.add(product)
+    db.commit()
+    db.refresh(product)
+    return product
+
+
+@app.patch("/products/{product_id}", response_model=schemas.ProductOut)
+def update_product(
+    product_id: int,
+    data: schemas.ProductUpdate,
+    db: Session = Depends(get_db),
+    _admin: str = Depends(require_admin),
+):
+    product = db.get(models.Product, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Товар не найден")
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        raise HTTPException(status_code=400, detail="Нет изменений для сохранения")
+    category_id = updates.get("category_id")
+    if category_id is not None and db.get(models.Category, category_id) is None:
+        raise HTTPException(status_code=400, detail="Категория не найдена")
+    for field, value in updates.items():
+        setattr(product, field, value)
+    db.commit()
+    db.refresh(product)
+    return product
+
+
+@app.delete("/products/{product_id}", status_code=204)
+def delete_product(
+    product_id: int,
+    db: Session = Depends(get_db),
+    _admin: str = Depends(require_admin),
+):
+    product = db.get(models.Product, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Товар не найден")
+    order_item_id = db.scalar(
+        select(models.OrderItem.id)
+        .where(models.OrderItem.product_id == product_id)
+        .limit(1)
+    )
+    if order_item_id is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Нельзя удалить товар, который уже входит в заявку",
+        )
+    db.delete(product)
+    db.commit()
+
+
 
 
 @app.post("/orders", response_model=schemas.OrderOut, status_code=201)

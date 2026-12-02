@@ -5,11 +5,12 @@
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { fetchProduct, imageUrl } from "../../api";
+import { ApiError, deleteProduct, fetchProduct, imageUrl } from "../../api";
 import type { Product } from "../../api";
+import { useSession } from "../../auth/SessionContext";
 import { useCart } from "../../cart/CartContext";
 import QuantityStepper from "../../components/QuantityStepper";
 import { CURRENCY } from "../../config";
@@ -23,9 +24,33 @@ export default function ProductScreen() {
   const [product, setProduct] = useState<Product | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { quantityOf, increase, decrease } = useCart();
+  const { role, token, signOut } = useSession();
 
   // Отступ снизу под системную полосу жестов, чтобы панель не пряталась за ней.
   const insets = useSafeAreaInsets();
+
+  function confirmDelete() {
+    if (!product || !token) return;
+    Alert.alert(
+      "Удалить товар?",
+      `«${product.name}» будет удалён из каталога.`,
+      [
+        { text: "Отмена", style: "cancel" },
+        {
+          text: "Удалить",
+          style: "destructive",
+          onPress: () => {
+            void deleteProduct(token, product.id)
+              .then(() => router.back())
+              .catch(async (error: unknown) => {
+                if (error instanceof ApiError && error.status === 401) await signOut();
+                Alert.alert("Не удалось удалить товар", error instanceof Error ? error.message : "Проверьте соединение с сервером.");
+              });
+          },
+        },
+      ],
+    );
+  }
 
   // Загружаем товар при открытии экрана. В списке зависимостей стоит [id]:
   // эффект перезапустится, если id поменяется.
@@ -79,6 +104,19 @@ export default function ProductScreen() {
           <Text style={styles.description}>
             {product.description || "Описание пока не добавлено."}
           </Text>
+          {role === "admin" && (
+            <View style={styles.adminActions}>
+              <Pressable
+                style={styles.editButton}
+                onPress={() => router.push(`/admin/product-form?id=${product.id}`)}
+              >
+                <Text style={styles.editButtonText}>Редактировать товар</Text>
+              </Pressable>
+              <Pressable style={styles.deleteButton} onPress={confirmDelete}>
+                <Text style={styles.deleteButtonText}>Удалить товар</Text>
+              </Pressable>
+            </View>
+          )}
         </View>
       </ScrollView>
 
@@ -135,6 +173,11 @@ const styles = StyleSheet.create({
   name: { fontSize: 20, marginTop: 8 },
   sectionTitle: { fontSize: 17, fontWeight: "700", marginTop: 24 },
   description: { fontSize: 16, color: "#444", marginTop: 8, lineHeight: 22 },
+  adminActions: { gap: 10, marginTop: 28, marginBottom: 20 },
+  editButton: { backgroundColor: "#f0ebff", borderRadius: 10, padding: 13, alignItems: "center" },
+  editButtonText: { color: "#6a3df0", fontSize: 15, fontWeight: "700" },
+  deleteButton: { borderColor: "#c0392b", borderWidth: 1, borderRadius: 10, padding: 12, alignItems: "center" },
+  deleteButtonText: { color: "#c0392b", fontWeight: "600" },
   bottomBar: {
     flexDirection: "row",
     gap: 12, // расстояние между элементами ряда

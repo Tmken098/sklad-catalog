@@ -3,14 +3,17 @@
 // с панелью вкладок снизу.
 
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { Tabs } from "expo-router";
+import { router, Tabs } from "expo-router";
+import { Pressable, Text } from "react-native";
 
+import { useSession } from "../../auth/SessionContext";
 import { useCart } from "../../cart/CartContext";
 
 export default function TabsLayout() {
   // Мы внутри CartProvider (он стоит в корневом макете), поэтому можем
   // взять корзину и показать на вкладке количество позиций.
   const { positionsCount } = useCart();
+  const { role, signOut } = useSession();
 
   return (
     <Tabs screenOptions={{ tabBarActiveTintColor: "#6a3df0" }}>
@@ -18,6 +21,25 @@ export default function TabsLayout() {
         name="index" // файл index.tsx
         options={{
           title: "Каталог",
+          headerRight: () => (
+            <>
+              {role === "admin" && (
+                <Pressable onPress={() => router.push("/admin/product-form")} style={{ marginRight: 16 }}>
+                  <Text style={{ color: "#6a3df0", fontWeight: "700" }}>Добавить</Text>
+                </Pressable>
+              )}
+              <Pressable
+                onPress={() => void signOut()}
+                style={{ marginRight: 14 }}
+                accessibilityRole="button"
+                accessibilityLabel={role === "admin" ? "Выйти из режима администратора" : "Сменить роль"}
+              >
+                <Text style={{ color: "#6a3df0", fontWeight: "600" }}>
+                  {role === "admin" ? "Выйти" : "Роль"}
+                </Text>
+              </Pressable>
+            </>
+          ),
           // color приходит от вкладки (активная/неактивная); "as string" говорит
           // TypeScript: "поверь, это обычная строка-цвет".
           // focused = эта вкладка сейчас открыта. Для неё рисуем
