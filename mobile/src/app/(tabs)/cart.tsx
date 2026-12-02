@@ -4,9 +4,22 @@
 
 import { Image } from "expo-image";
 import { router } from "expo-router";
-import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import { useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 
-import { imageUrl } from "../../api";
+import { ApiError, createOrder, imageUrl } from "../../api";
 import { useCart } from "../../cart/CartContext";
 import type { CartLine } from "../../cart/CartContext";
 import QuantityStepper from "../../components/QuantityStepper";
@@ -57,7 +70,70 @@ function CartRow({ line }: { line: CartLine }) {
 }
 
 export default function CartScreen() {
-  const { lines, positionsCount, totalCents } = useCart();
+  const { lines, positionsCount, totalCents, clear } = useCart();
+  const [checkoutVisible, setCheckoutVisible] = useState(false);
+  const [clientName, setClientName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [formError, setFormError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const idempotencyKey = useRef<string | null>(null);
+
+  function openCheckout() {
+    if (!idempotencyKey.current) {
+      idempotencyKey.current = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+    }
+    setFormError("");
+    setCheckoutVisible(true);
+  }
+
+  async function submitOrder() {
+    const normalizedName = clientName.trim();
+    const normalizedPhone = phone.trim();
+    const phoneDigits = normalizedPhone.replace(/\D/g, "");
+    if (normalizedName.length < 2) {
+      setFormError("Введите имя клиента (не менее 2 символов).");
+      return;
+    }
+    if (!/^\+?[0-9()\s.-]{7,30}$/.test(normalizedPhone) || phoneDigits.length < 7) {
+      setFormError("Введите корректный номер телефона.");
+      return;
+    }
+    if (lines.length === 0) {
+      setFormError("Корзина пуста. Добавьте товары перед оформлением.");
+      return;
+    }
+    if (submittingRef.current) return;
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    setFormError("");
+    try {
+      const receipt = await createOrder(
+        normalizedName,
+        normalizedPhone,
+        lines.map(({ product, quantity }) => ({ product_id: product.id, quantity })),
+        idempotencyKey.current!,
+      );
+      clear();
+      setCheckoutVisible(false);
+      idempotencyKey.current = null;
+      setClientName("");
+      setPhone("");
+      Alert.alert(
+        "Заявка успешно оформлена!",
+        `Номер заявки: ${String(receipt.id).padStart(6, "0")}\n${receipt.notification_message}`,
+      );
+    } catch (error) {
+      const message = error instanceof ApiError
+        ? error.message
+        : "Не удалось связаться с сервером. Проверьте подключение и попробуйте ещё раз.";
+      setFormError(message);
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  }
 
   // Ранний выход: если корзина пуста, показываем подсказку и больше ничего.
   if (lines.length === 0) {
@@ -65,6 +141,9 @@ export default function CartScreen() {
       <View style={styles.emptyScreen}>
         <Text style={styles.emptyTitle}>Корзина пуста</Text>
         <Text style={styles.emptyHint}>Добавьте товары из каталога</Text>
+        <Pressable style={[styles.checkoutButton, styles.disabledButton]} disabled>
+          <Text style={styles.checkoutButtonText}>Оформить заявку</Text>
+        </Pressable>
         {/* router.navigate("/") = перейти на вкладку "Каталог". */}
         <Pressable style={styles.catalogButton} onPress={() => router.navigate("/")}>
           <Text style={styles.catalogButtonText}>В каталог</Text>
@@ -82,11 +161,85 @@ export default function CartScreen() {
         contentContainerStyle={styles.list}
       />
       <View style={styles.footer}>
-        <Text style={styles.footerLabel}>Итого, {positionsCount} поз.</Text>
-        <Text style={styles.footerTotal}>
-          {formatCents(totalCents)} {CURRENCY}
-        </Text>
+        <View style={styles.totalRow}>
+          <Text style={styles.footerLabel}>Итого, {positionsCount} поз.</Text>
+          <Text style={styles.footerTotal}>
+            {formatCents(totalCents)} {CURRENCY}
+          </Text>
+        </View>
+        <Pressable
+          style={styles.checkoutButton}
+          onPress={openCheckout}
+          accessibilityRole="button"
+          accessibilityLabel="Оформить заявку"
+        >
+          <Text style={styles.checkoutButtonText}>Оформить заявку</Text>
+        </Pressable>
       </View>
+
+      <Modal
+        visible={checkoutVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => { if (!submitting) setCheckoutVisible(false); }}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+        >
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Оформление заявки</Text>
+              <Pressable
+                onPress={() => setCheckoutVisible(false)}
+                disabled={submitting}
+                accessibilityRole="button"
+                accessibilityLabel="Закрыть окно оформления"
+                style={styles.closeButton}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.inputLabel}>Имя клиента</Text>
+            <TextInput
+              value={clientName}
+              onChangeText={setClientName}
+              placeholder="Например, Айжан"
+              maxLength={200}
+              autoCapitalize="words"
+              returnKeyType="next"
+              style={styles.input}
+              editable={!submitting}
+              accessibilityLabel="Имя клиента"
+            />
+            <Text style={styles.inputLabel}>Номер телефона</Text>
+            <TextInput
+              value={phone}
+              onChangeText={setPhone}
+              placeholder="+996 555 123 456"
+              keyboardType="phone-pad"
+              maxLength={30}
+              returnKeyType="done"
+              style={styles.input}
+              editable={!submitting}
+              accessibilityLabel="Номер телефона"
+            />
+            {formError ? <Text style={styles.formError}>{formError}</Text> : null}
+            <Pressable
+              style={[styles.confirmButton, submitting && styles.submittingButton]}
+              onPress={() => void submitOrder()}
+              disabled={submitting}
+              accessibilityRole="button"
+            >
+              {submitting ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.confirmButtonText}>Подтвердить</Text>
+              )}
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </View>
   );
 }
@@ -111,14 +264,18 @@ const styles = StyleSheet.create({
   rowStepper: { width: 118 },
   rowTotal: { flex: 1, textAlign: "right", fontSize: 16, fontWeight: "700" },
   footer: {
+    backgroundColor: "#fff",
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "#ccc",
+  },
+  totalRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    backgroundColor: "#fff",
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "#ccc",
+    marginBottom: 10,
   },
   footerLabel: { fontSize: 16, color: "#555" },
   footerTotal: { fontSize: 22, fontWeight: "700" },
@@ -139,4 +296,67 @@ const styles = StyleSheet.create({
     paddingHorizontal: 28,
   },
   catalogButtonText: { color: "#fff", fontSize: 16, fontWeight: "600" },
+  checkoutButton: {
+    alignItems: "center",
+    backgroundColor: "#6a3df0",
+    borderRadius: 12,
+    minHeight: 48,
+    justifyContent: "center",
+    paddingHorizontal: 16,
+  },
+  disabledButton: { backgroundColor: "#b9b2cc", marginTop: 16, width: "100%" },
+  checkoutButtonText: { color: "#fff", fontSize: 16, fontWeight: "700" },
+  modalBackdrop: {
+    flex: 1,
+    justifyContent: "center",
+    backgroundColor: "rgba(20, 17, 32, 0.48)",
+    padding: 20,
+  },
+  modalCard: {
+    width: "100%",
+    maxWidth: 440,
+    alignSelf: "center",
+    backgroundColor: "#fff",
+    borderRadius: 20,
+    padding: 20,
+    elevation: 8,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 14,
+  },
+  modalTitle: { color: "#242136", fontSize: 20, fontWeight: "700", flex: 1 },
+  closeButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#f2f0f7",
+  },
+  closeButtonText: { color: "#514c61", fontSize: 26, lineHeight: 28 },
+  inputLabel: { color: "#4c4958", fontSize: 14, fontWeight: "600", marginBottom: 6 },
+  input: {
+    borderColor: "#dedbe7",
+    borderWidth: 1,
+    borderRadius: 11,
+    color: "#242136",
+    fontSize: 16,
+    minHeight: 48,
+    paddingHorizontal: 13,
+    marginBottom: 14,
+  },
+  formError: { color: "#b42318", fontSize: 14, lineHeight: 19, marginBottom: 12 },
+  confirmButton: {
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 48,
+    borderRadius: 12,
+    backgroundColor: "#6a3df0",
+    marginTop: 2,
+  },
+  submittingButton: { opacity: 0.75 },
+  confirmButtonText: { color: "#fff", fontSize: 16, fontWeight: "700" },
 });

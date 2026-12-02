@@ -6,7 +6,7 @@
 """
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Numeric, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -52,10 +52,17 @@ class Order(Base):
     comment: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(20), default="new")  # new / done
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    # Ключ нужен, чтобы повторная отправка от клиента не создала дубликат.
+    idempotency_key: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    request_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    email_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     items: Mapped[list["OrderItem"]] = relationship(
         back_populates="order", cascade="all, delete-orphan"
     )
+
+
+Index("ix_orders_idempotency_key", Order.idempotency_key, unique=True)
 
 
 class OrderItem(Base):

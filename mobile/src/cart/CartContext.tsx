@@ -32,6 +32,7 @@ type CartValue = {
   quantityOf: (productId: number) => number;
   increase: (product: Product) => void; // +1 (если товара нет, добавит)
   decrease: (productId: number) => void; // -1 (на нуле уберёт из корзины)
+  clear: () => void;
   positionsCount: number; // сколько РАЗНЫХ товаров в корзине
   totalCents: number; // общая сумма в копейках
 };
@@ -69,6 +70,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
     );
   }
 
+  function clear() {
+    setLines([]);
+  }
+
   function quantityOf(productId: number): number {
     return lines.find((l) => l.product.id === productId)?.quantity ?? 0;
   }
@@ -83,6 +88,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     quantityOf,
     increase,
     decrease,
+    clear,
     positionsCount: lines.length,
     totalCents,
   };

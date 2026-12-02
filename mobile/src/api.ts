@@ -26,6 +26,18 @@ export type Category = { id: number; name: string };
 
 export type ProductInput = Omit<Product, "id" | "price"> & { price: string };
 
+export type OrderReceipt = {
+  id: number;
+  shop_name: string;
+  phone: string;
+  comment: string;
+  status: string;
+  total_amount: string;
+  email_sent: boolean;
+  pdf_generated: boolean;
+  notification_message: string;
+};
+
 export class ApiError extends Error {
   constructor(message: string, public readonly status: number) {
     super(message);
@@ -166,4 +178,22 @@ export async function uploadProductImage(
   if (!response.ok) throw await requestError(response);
   const result: { image_url: string } = await response.json();
   return result.image_url;
+}
+
+export async function createOrder(
+  clientName: string,
+  phone: string,
+  items: { product_id: number; quantity: number }[],
+  idempotencyKey: string,
+): Promise<OrderReceipt> {
+  const response = await fetch(`${API_URL}/orders`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": idempotencyKey,
+    },
+    body: JSON.stringify({ client_name: clientName, phone, items }),
+  });
+  if (!response.ok) throw await requestError(response);
+  return response.json();
 }

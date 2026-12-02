@@ -1,15 +1,21 @@
 """Точка входа сервера. Запуск:  uvicorn app.main:app --reload --host 0.0.0.0"""
+import hashlib
 import hmac
+import json
+import logging
+from decimal import Decimal
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select
+from sqlalchemy import inspect, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import models, schemas
 from .database import BASE_DIR, Base, engine, get_db
 from .image_storage import ImageUploadError, MAX_IMAGE_BYTES, store_image
+from .order_delivery import DeliveryConfigurationError, generate_order_pdf, send_order_email
 from .security import (
     TOKEN_TTL_SECONDS,
     _settings,
@@ -18,11 +24,30 @@ from .security import (
     verify_password,
 )
 
-# Создаёт таблицы в sklad.db, если их ещё нет. (Позже заменим на миграции
-# Alembic, но для старта этого достаточно.)
-Base.metadata.create_all(engine)
+def migrate_order_schema(database_engine=engine):
+    """Create missing tables and add the new order metadata to existing SQLite files."""
+    Base.metadata.create_all(database_engine)
+    with database_engine.begin() as connection:
+        order_columns = {
+            column["name"] for column in inspect(connection).get_columns("orders")
+        }
+        if "idempotency_key" not in order_columns:
+            connection.execute(text("ALTER TABLE orders ADD COLUMN idempotency_key VARCHAR(100)"))
+        if "request_hash" not in order_columns:
+            connection.execute(text("ALTER TABLE orders ADD COLUMN request_hash VARCHAR(64)"))
+        if "email_sent" not in order_columns:
+            connection.execute(text("ALTER TABLE orders ADD COLUMN email_sent BOOLEAN NOT NULL DEFAULT 0"))
+        connection.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_orders_idempotency_key "
+            "ON orders (idempotency_key)"
+        ))
+
+
+# Существующие заказы сохраняются, таблица расширяется без удаления данных.
+migrate_order_schema()
 
 app = FastAPI(title="Склад: каталог и заявки")
+logger = logging.getLogger(__name__)
 
 # CORS (Cross-Origin Resource Sharing) - правило браузера: страница с одного
 # адреса не может обращаться к API на другом, пока сервер явно не разрешит.
@@ -185,32 +210,165 @@ def delete_product(
 
 
 
-@app.post("/orders", response_model=schemas.OrderOut, status_code=201)
-def create_order(data: schemas.OrderIn, db: Session = Depends(get_db)):
-    """Принять заявку от магазина.
-
-    Важно: цену берём из БД, а НЕ из запроса. Иначе любой смог бы прислать
-    "цена: 1" и получить товар за копейку. Клиенту доверять нельзя.
-    """
-    order = models.Order(
-        shop_name=data.shop_name, phone=data.phone, comment=data.comment
+def _order_total(order: models.Order) -> Decimal:
+    return sum(
+        (Decimal(item.price) * item.quantity for item in order.items),
+        start=Decimal("0.00"),
     )
-    for item in data.items:
-        product = db.get(models.Product, item.product_id)
-        if product is None:
-            raise HTTPException(
-                status_code=400, detail=f"Товар {item.product_id} не найден"
-            )
-        order.items.append(
-            models.OrderItem(
-                product_id=product.id,
-                quantity=item.quantity,
-                product_name=product.name,  # копия на момент заказа
-                price=product.price,
-            )
-        )
+
+
+def _order_response(
+    order: models.Order,
+    *,
+    pdf_generated: bool,
+    notification_message: str,
+) -> schemas.OrderOut:
+    return schemas.OrderOut(
+        id=order.id,
+        shop_name=order.shop_name,
+        phone=order.phone,
+        comment=order.comment,
+        status=order.status,
+        items=order.items,
+        total_amount=_order_total(order),
+        email_sent=order.email_sent,
+        pdf_generated=pdf_generated,
+        notification_message=notification_message,
+    )
+
+
+def _deliver_order_pdf(
+    order: models.Order, db: Session, *, resend: bool = False
+) -> tuple[bool, bool, str]:
+    if order.email_sent and not resend:
+        return True, True, "PDF уже отправлен администратору."
+    try:
+        pdf_data = generate_order_pdf(order)
+    except Exception:
+        logger.exception("PDF generation failed for order %s", order.id)
+        return False, False, "Заявка сохранена, но PDF не удалось сформировать. Администратор может повторить отправку."
+    try:
+        send_order_email(order, pdf_data)
+        order.email_sent = True
+        db.commit()
+        return True, True, "PDF отправлен администратору."
+    except DeliveryConfigurationError:
+        db.rollback()
+        logger.warning("Email is not configured for order %s", order.id)
+        return True, False, "Заявка сохранена, но отправка PDF на почту не настроена."
+    except Exception:
+        db.rollback()
+        logger.exception("Email delivery failed for order %s", order.id)
+        return True, False, "Заявка сохранена, но отправить PDF на почту не удалось. Администратор может повторить отправку."
+
+
+def _request_hash(data: schemas.OrderIn) -> str:
+    payload = {
+        "client_name": data.client_name,
+        "phone": data.phone,
+        "comment": data.comment,
+        "items": [item.model_dump() for item in data.items],
+    }
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+@app.post("/orders", response_model=schemas.OrderOut, status_code=201)
+def create_order(
+    data: schemas.OrderIn,
+    db: Session = Depends(get_db),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
+    """Сохранить заявку с ценами из БД, затем сформировать PDF и отправить почту."""
+    if idempotency_key is not None:
+        idempotency_key = idempotency_key.strip()
+        if not idempotency_key or len(idempotency_key) > 100:
+            raise HTTPException(status_code=400, detail="Некорректный ключ заявки")
+        existing = db.scalar(select(models.Order).where(
+            models.Order.idempotency_key == idempotency_key
+        ))
+        if existing is not None:
+            if existing.request_hash != _request_hash(data):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Ключ уже использован для другой заявки. Откройте оформление заново.",
+                )
+            pdf_generated, _sent, message = _deliver_order_pdf(existing, db)
+            return _order_response(existing, pdf_generated=pdf_generated, notification_message=message)
+
+    products = {
+        product.id: product
+        for product in db.scalars(select(models.Product).where(
+            models.Product.id.in_([item.product_id for item in data.items])
+        )).all()
+    }
+    missing = [item.product_id for item in data.items if item.product_id not in products]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Товар {missing[0]} не найден")
+
+    order = models.Order(
+        shop_name=data.client_name or data.shop_name or "",
+        phone=data.phone,
+        comment=data.comment,
+        idempotency_key=idempotency_key,
+        request_hash=_request_hash(data) if idempotency_key else None,
+    )
+    for requested_item in data.items:
+        product = products[requested_item.product_id]
+        order.items.append(models.OrderItem(
+            product_id=product.id,
+            quantity=requested_item.quantity,
+            product_name=product.name,
+            price=product.price,
+        ))
     db.add(order)
-    db.commit()  # только здесь данные реально записываются в файл
-    db.refresh(order)  # подтягиваем id и дату, которые присвоила БД
-    # TODO следующий шаг: сформировать PDF и отправить в Telegram/почту.
-    return order
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if idempotency_key:
+            existing = db.scalar(select(models.Order).where(
+                models.Order.idempotency_key == idempotency_key
+            ))
+            if existing is not None and existing.request_hash == _request_hash(data):
+                pdf_generated, _sent, message = _deliver_order_pdf(existing, db)
+                return _order_response(existing, pdf_generated=pdf_generated, notification_message=message)
+        raise HTTPException(status_code=409, detail="Не удалось сохранить заявку. Повторите попытку.")
+
+    db.refresh(order)
+    pdf_generated, _sent, message = _deliver_order_pdf(order, db)
+    return _order_response(order, pdf_generated=pdf_generated, notification_message=message)
+
+
+@app.get("/admin/orders", response_model=list[schemas.OrderAdminOut])
+def list_admin_orders(
+    db: Session = Depends(get_db),
+    _admin: str = Depends(require_admin),
+):
+    orders = db.scalars(select(models.Order).order_by(models.Order.created_at.desc())).all()
+    return [schemas.OrderAdminOut(
+        id=order.id,
+        client_name=order.shop_name,
+        phone=order.phone,
+        created_at=order.created_at,
+        total_amount=_order_total(order),
+        email_sent=order.email_sent,
+    ) for order in orders]
+
+
+@app.post("/admin/orders/{order_id}/send-email", response_model=schemas.OrderDeliveryOut)
+def resend_order_email(
+    order_id: int,
+    db: Session = Depends(get_db),
+    _admin: str = Depends(require_admin),
+):
+    order = db.get(models.Order, order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Заявка не найдена")
+    pdf_generated, sent, message = _deliver_order_pdf(order, db, resend=True)
+    return schemas.OrderDeliveryOut(
+        order_id=order.id,
+        email_sent=sent,
+        pdf_generated=pdf_generated,
+        notification_message=message,
+    )

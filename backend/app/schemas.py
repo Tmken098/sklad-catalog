@@ -4,6 +4,8 @@
 Схемы (этот файл) описывают, как данные выглядят для клиента.
 Это разные вещи: например, клиенту не нужно знать внутренние поля.
 """
+import re
+from datetime import datetime
 from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -85,12 +87,32 @@ class OrderItemIn(BaseModel):
 
 
 class OrderIn(BaseModel):
-    # min_length (минимальная длина) не даёт отправить пустое имя.
-    shop_name: str = Field(min_length=1, max_length=200)
-    phone: str = Field(min_length=5, max_length=50)
+    # client_name используется приложением; shop_name оставлен для клиентов
+    # старого API, которые уже отправляли это поле.
+    client_name: str | None = Field(default=None, min_length=1, max_length=200)
+    shop_name: str | None = Field(default=None, min_length=1, max_length=200)
+    phone: str = Field(min_length=7, max_length=50)
     comment: str = Field(default="", max_length=2000)
     # Список не может быть пустым: заказ без товаров бессмысленен.
     items: list[OrderItemIn] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_order(self):
+        client_name = (self.client_name or self.shop_name or "").strip()
+        if not client_name:
+            raise ValueError("Укажите имя клиента")
+        self.client_name = client_name
+        self.shop_name = client_name
+
+        phone = self.phone.strip()
+        if not re.fullmatch(r"\+?[0-9() .-]{7,50}", phone) or sum(ch.isdigit() for ch in phone) < 7:
+            raise ValueError("Укажите корректный номер телефона")
+        self.phone = phone
+
+        product_ids = [item.product_id for item in self.items]
+        if len(set(product_ids)) != len(product_ids):
+            raise ValueError("Один товар не должен повторяться в списке")
+        return self
 
 
 class OrderItemOut(BaseModel):
@@ -111,3 +133,23 @@ class OrderOut(BaseModel):
     comment: str
     status: str
     items: list[OrderItemOut]
+    total_amount: Decimal = Decimal("0.00")
+    email_sent: bool = False
+    pdf_generated: bool = False
+    notification_message: str = ""
+
+
+class OrderDeliveryOut(BaseModel):
+    order_id: int
+    email_sent: bool
+    pdf_generated: bool
+    notification_message: str
+
+
+class OrderAdminOut(BaseModel):
+    id: int
+    client_name: str
+    phone: str
+    created_at: datetime
+    total_amount: Decimal
+    email_sent: bool
