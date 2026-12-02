@@ -1,0 +1,22 @@
+{
+  "cli": {
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "preview": {
+      "distribution": "internal",
+      "android": { "buildType": "apk" },
+      "env": {
+        "ALLOW_HTTP": "1",
+        "EXPO_PUBLIC_API_URL": "http://172.21.32.1:8000"
+      }
+    },
+    "production": {
+      "distribution": "internal",
+      "android": { "buildType": "apk" },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://sklad.example.com"
+      }
+    }
+  }
+}
