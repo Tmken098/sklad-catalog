@@ -143,7 +143,6 @@ export default function CartScreen() {
     return (
       <View style={styles.emptyScreen}>
         <Text style={styles.emptyTitle}>Корзина пуста</Text>
-        <Text style={styles.emptyHint}>Добавьте товары из каталога</Text>
         <Pressable style={[styles.checkoutButton, styles.disabledButton]} disabled>
           <Text style={styles.checkoutButtonText}>Оформить заявку</Text>
         </Pressable>
@@ -276,7 +275,6 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   emptyTitle: { fontSize: 20, fontWeight: "700" },
-  emptyHint: { fontSize: 15, color: "#777", marginTop: 6 },
   catalogButton: {
     marginTop: 20,
     backgroundColor: "#6a3df0",

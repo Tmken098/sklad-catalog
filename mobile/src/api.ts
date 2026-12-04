@@ -167,6 +167,22 @@ export async function fetchAdminClients(token: string, search = ""): Promise<Cli
   return response.json();
 }
 
+export async function fetchAdminClient(token: string, id: number): Promise<Client> {
+  const response = await fetch(`${API_URL}/admin/clients/${id}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) throw await requestError(response);
+  return response.json();
+}
+
+export async function fetchAdminClientOrders(token: string, id: number): Promise<AdminOrderSummary[]> {
+  const response = await fetch(`${API_URL}/admin/clients/${id}/orders`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) throw await requestError(response);
+  return response.json();
+}
+
 export async function createAdminClient(token: string, payload: Omit<Client, "id" | "created_at">): Promise<Client> {
   const response = await fetch(`${API_URL}/admin/clients`, { method: "POST", headers: adminHeaders(token), body: JSON.stringify(payload) });
   if (!response.ok) throw await requestError(response);

@@ -184,6 +184,7 @@ class OrderFlowTests(unittest.TestCase):
             "/admin/orders", "/admin/orders/counts", "/admin/orders/{order_id}",
             "/admin/orders/{order_id}/status", "/admin/orders/{order_id}/pdf",
             "/admin/orders/{order_id}/send-email",
+            "/admin/clients", "/admin/clients/{client_id}", "/admin/clients/{client_id}/orders",
         }
         routes = {route.path: route for route in main.app.routes if route.path in protected_paths}
         self.assertEqual(set(routes), protected_paths)
@@ -239,6 +240,8 @@ class OrderFlowTests(unittest.TestCase):
                 main.create_order(self.make_request(), db, "client-order-key", ("client", client.id))
             self.assertEqual(len(main.client_orders(client.id, db)), 1)
             self.assertEqual(main.client_orders(second.id, db), [])
+            self.assertEqual(len(main.list_admin_client_orders(client.id, db, "test-admin")), 1)
+            self.assertEqual(main.list_admin_client_orders(second.id, db, "test-admin"), [])
             with self.assertRaises(HTTPException) as has_history:
                 main.delete_client(client.id, db, "test-admin")
             self.assertEqual(has_history.exception.status_code, 409)

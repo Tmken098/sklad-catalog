@@ -53,6 +53,7 @@ function AppNavigator() {
         </Stack.Protected>
         <Stack.Protected guard={role === "admin" && !!token}>
           <Stack.Screen name="admin/product-form" options={{ title: "Товар" }} />
+          <Stack.Screen name="admin/client/[id]" options={{ title: "Информация о клиенте" }} />
         </Stack.Protected>
       </Stack>
     </>

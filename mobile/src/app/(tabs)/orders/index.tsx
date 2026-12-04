@@ -21,7 +21,7 @@ import {
   type AdminOrderSummary,
   type OrderStatus,
 } from "../../../api";
-import { CURRENCY } from "../../../config";
+import { orderStatusPresentation } from "../../../orderStatus";
 
 const filters: { value: OrderStatus | null; title: string }[] = [
   { value: null, title: "Все" },
@@ -31,25 +31,8 @@ const filters: { value: OrderStatus | null; title: string }[] = [
   { value: "cancelled", title: "Отменены" },
 ];
 
-const statusInfo: Record<OrderStatus, { title: string; color: string; background: string }> = {
-  new: { title: "Новая", color: "#155eef", background: "#eff6ff" },
-  processing: { title: "В обработке", color: "#b54708", background: "#fff7ed" },
-  completed: { title: "Выполнена", color: "#067647", background: "#ecfdf3" },
-  cancelled: { title: "Отменена", color: "#667085", background: "#f2f4f7" },
-};
-
-function formatAmount(value: string): string {
-  return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(Number(value))} ${CURRENCY}`;
-}
-
-function formatDate(value: string): string {
-  return new Date(value).toLocaleString("ru-RU", {
-    day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
-  });
-}
-
 function OrderCard({ order }: { order: AdminOrderSummary }) {
-  const status = statusInfo[order.status];
+  const status = orderStatusPresentation[order.status];
   return (
     <Pressable
       style={styles.card}
@@ -64,13 +47,9 @@ function OrderCard({ order }: { order: AdminOrderSummary }) {
         </View>
       </View>
       <Text style={styles.customerName}>{order.client_name}</Text>
-      <Text style={styles.phone}>{order.phone}</Text>
-      <Text style={styles.date}>Дата: {formatDate(order.created_at)}</Text>
       <View style={styles.cardBottom}>
         <Text style={styles.itemCount}>Товаров: {order.item_count}</Text>
-        <Text style={styles.amount}>{formatAmount(order.total_amount)}</Text>
       </View>
-      {!order.email_sent && <Text style={styles.mailWarning}>PDF не отправлен на почту</Text>}
     </Pressable>
   );
 }
@@ -164,7 +143,6 @@ export default function OrdersScreen() {
         refreshControl={<RefreshControl refreshing={loading && orders.length > 0} onRefresh={() => void reload()} tintColor="#6a3df0" />}
         ListHeaderComponent={(
           <View>
-            <Text style={styles.pageTitle}>Заявки</Text>
             <TextInput
               value={search}
               onChangeText={setSearch}
@@ -214,7 +192,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: "#f2f2f4" },
   list: { paddingHorizontal: 14, paddingBottom: 18 },
   emptyList: { flexGrow: 1, paddingHorizontal: 14, paddingBottom: 18 },
-  pageTitle: { color: "#242136", fontSize: 25, fontWeight: "800", marginTop: 15, marginBottom: 12 },
   searchInput: {
     backgroundColor: "#fff", borderColor: "#e5e2ed", borderWidth: 1, borderRadius: 13,
     minHeight: 48, paddingHorizontal: 14, fontSize: 16, color: "#242136",
@@ -226,18 +203,14 @@ const styles = StyleSheet.create({
   filterTextSelected: { color: "#fff" },
   resultCount: { color: "#777482", fontSize: 13, marginBottom: 8 },
   errorBanner: { color: "#b42318", backgroundColor: "#fff1f0", borderRadius: 10, padding: 10, marginBottom: 10 },
-  card: { backgroundColor: "#fff", borderRadius: 16, padding: 15, marginBottom: 11, elevation: 1 },
+  card: { backgroundColor: "#fff", borderRadius: 16, padding: 15, marginBottom: 11, elevation: 2, shadowColor: "#292638", shadowOpacity: 0.06, shadowRadius: 6, shadowOffset: { width: 0, height: 2 } },
   cardTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
   orderNumber: { color: "#6a3df0", fontSize: 15, fontWeight: "800" },
   statusBadge: { borderRadius: 20, paddingHorizontal: 10, paddingVertical: 5 },
   statusText: { fontSize: 12, fontWeight: "700" },
-  customerName: { color: "#292638", fontSize: 17, fontWeight: "700", marginTop: 11 },
-  phone: { color: "#4d4a58", fontSize: 14, marginTop: 3 },
-  date: { color: "#777482", fontSize: 13, marginTop: 8 },
-  cardBottom: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 13 },
+  customerName: { color: "#292638", fontSize: 17, fontWeight: "700", marginTop: 9 },
+  cardBottom: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 9 },
   itemCount: { color: "#5c5968", fontSize: 14 },
-  amount: { color: "#292638", fontSize: 17, fontWeight: "800" },
-  mailWarning: { color: "#b54708", fontSize: 12, marginTop: 8 },
   emptyState: { alignItems: "center", justifyContent: "center", flex: 1, padding: 25, minHeight: 180 },
   emptyTitle: { color: "#343142", fontSize: 18, fontWeight: "700", textAlign: "center" },
   emptyHint: { color: "#777482", fontSize: 14, textAlign: "center", marginTop: 8 },

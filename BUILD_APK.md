@@ -55,19 +55,17 @@ npx eas-cli@latest build --platform android --profile preview
 
 ## Шаг 2. Боевая сборка (production)
 
-Нужен интернет-адрес сервера с **https**. Пока его нет, делать production
-рано: приложению некуда будет ходить. Порядок такой:
+Production API доступен по адресу `https://api.orbita-api.org`; этот адрес уже
+указан в профиле `production` файла `mobile/eas.json`. Перед сборкой убедитесь,
+что домен доступен с телефона и backend запущен:
 
-1. Открыть сервер из интернета (например, Cloudflare Tunnel) и получить
-   адрес вида `https://sklad.ваш-домен.com`. Это будет отдельный шаг.
-2. Вписать этот адрес в профиль `production` в `eas.json`.
-3. Собрать:
+1. Собрать APK:
 
 ```bash
 npx eas-cli@latest build --platform android --profile production
 ```
 
-4. Отправить дяде ссылку на скачивание или сам APK-файл.
+2. Отправить ссылку на скачивание или сам APK-файл.
 
 ## Обновления приложения
 

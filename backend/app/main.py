@@ -215,6 +215,37 @@ def list_clients(search: str | None = Query(default=None, max_length=100), db: S
     return [_safe_client(c) for c in clients]
 
 
+@app.get("/admin/clients/{client_id}", response_model=schemas.ClientOut)
+def get_admin_client(client_id: int, db: Session = Depends(get_db), _admin: str = Depends(require_admin)):
+    client = db.get(models.Client, client_id)
+    if client is None or client.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Клиент не найден")
+    return _safe_client(client)
+
+
+@app.get("/admin/clients/{client_id}/orders", response_model=list[schemas.OrderAdminOut])
+def list_admin_client_orders(client_id: int, db: Session = Depends(get_db), _admin: str = Depends(require_admin)):
+    client = db.get(models.Client, client_id)
+    if client is None or client.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Клиент не найден")
+    orders = db.scalars(
+        select(models.Order)
+        .where(models.Order.client_id == client_id)
+        .options(selectinload(models.Order.items))
+        .order_by(models.Order.created_at.desc())
+    ).all()
+    return [schemas.OrderAdminOut(
+        id=order.id,
+        client_name=order.shop_name,
+        phone=order.phone,
+        created_at=order.created_at,
+        total_amount=_order_total(order),
+        email_sent=order.email_sent,
+        item_count=sum(item.quantity for item in order.items),
+        status=order.status,
+    ) for order in orders]
+
+
 @app.delete("/admin/clients/{client_id}", status_code=204)
 def delete_client(client_id: int, db: Session = Depends(get_db), _admin: str = Depends(require_admin)):
     client = db.get(models.Client, client_id)

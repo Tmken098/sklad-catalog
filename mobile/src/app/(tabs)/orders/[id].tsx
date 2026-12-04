@@ -16,13 +16,7 @@ import {
   type OrderStatus,
 } from "../../../api";
 import { CURRENCY } from "../../../config";
-
-const statusOptions: { value: OrderStatus; title: string; color: string; background: string }[] = [
-  { value: "new", title: "Новая", color: "#155eef", background: "#eff6ff" },
-  { value: "processing", title: "В обработке", color: "#b54708", background: "#fff7ed" },
-  { value: "completed", title: "Выполнена", color: "#067647", background: "#ecfdf3" },
-  { value: "cancelled", title: "Отменена", color: "#667085", background: "#f2f4f7" },
-];
+import { orderStatusOptions, orderStatusPresentation } from "../../../orderStatus";
 
 function amount(value: string): string {
   return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(Number(value))} ${CURRENCY}`;
@@ -148,7 +142,7 @@ export default function AdminOrderDetailScreen() {
     );
   }
 
-  const activeStatus = statusOptions.find((item) => item.value === order.status)!;
+  const activeStatus = orderStatusPresentation[order.status];
   if (role !== "admin" || !token) return null;
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
@@ -171,7 +165,7 @@ export default function AdminOrderDetailScreen() {
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>Статус заявки</Text>
         <View style={styles.statusOptions}>
-          {statusOptions.map((option) => {
+          {orderStatusOptions.map((option) => {
             const selected = option.value === order.status;
             return (
               <Pressable

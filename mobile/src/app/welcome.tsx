@@ -42,7 +42,6 @@ export default function WelcomeScreen() {
           onPress={() => void selectRole("admin")}
         >
           <Text style={styles.secondaryText}>Администратор</Text>
-          <Text style={styles.secondaryHint}>Вход для управления складом</Text>
         </Pressable>
       </View>
     </View>
@@ -57,9 +56,7 @@ const styles = StyleSheet.create({
   subtitle: { color: "#666", fontSize: 16, textAlign: "center", marginBottom: 14 },
   primaryButton: { backgroundColor: "#6a3df0", borderRadius: 14, padding: 18 },
   primaryText: { color: "#fff", fontSize: 18, fontWeight: "700", textAlign: "center" },
-  buttonHint: { color: "#e6dcff", textAlign: "center", marginTop: 4 },
   secondaryButton: { backgroundColor: "#fff", borderRadius: 14, padding: 18, borderWidth: 1, borderColor: "#ddd" },
   secondaryText: { color: "#333", fontSize: 18, fontWeight: "700", textAlign: "center" },
-  secondaryHint: { color: "#777", textAlign: "center", marginTop: 4 },
   pressed: { opacity: 0.75 },
 });

@@ -53,10 +53,14 @@ export default function ProductCard({ product }: Props) {
         </Text>
         <Text style={styles.category}>{product.category_name}</Text>
 
-        <Text style={styles.unit}>{product.stock_quantity > 0 ? `В наличии: ${product.stock_quantity} ${product.unit}` : "Нет в наличии"}</Text>
+        {product.stock_quantity > 0 ? (
+          <Text style={styles.unit}>{`В наличии: ${product.stock_quantity} ${product.unit}`}</Text>
+        ) : null}
 
         {product.stock_quantity <= 0 ? (
-          <Text style={styles.outOfStock}>Нет в наличии</Text>
+          <View style={styles.outOfStockBadge}>
+            <Text style={styles.outOfStockText}>Нет в наличии</Text>
+          </View>
         ) : quantity === 0 ? (
           <Pressable
             style={({ pressed }) => [styles.addButton, pressed && styles.pressed]}
@@ -94,7 +98,8 @@ const styles = StyleSheet.create({
   unit: { fontSize: 13, fontWeight: "400", color: "#777" },
   name: { fontSize: 14, color: "#333", marginTop: 4, minHeight: 36 },
   category: { color: "#6a3df0", fontSize: 12, marginTop: 2 },
-  outOfStock: { color: "#c0392b", marginTop: 10, paddingVertical: 9 },
+  outOfStockBadge: { minHeight: 38, marginTop: 10, borderRadius: 10, borderWidth: 1, borderColor: "#f1c5c1", backgroundColor: "#fff1f0", alignItems: "center", justifyContent: "center", paddingHorizontal: 8 },
+  outOfStockText: { color: "#b42318", fontWeight: "700", fontSize: 13 },
   addButton: {
     marginTop: 10,
     backgroundColor: "#6a3df0",

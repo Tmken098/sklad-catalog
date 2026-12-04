@@ -6,7 +6,7 @@
 
 import { useCallback, useState } from "react";
 import { useFocusEffect } from "expo-router";
-import { ActivityIndicator, Button, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { fetchCategories, fetchProducts } from "../../api";
 import type { Category, Product } from "../../api";
@@ -43,7 +43,9 @@ export default function CatalogScreen() {
     return (
       <View style={styles.screen}>
         <Text style={styles.error}>{error}</Text>
-        <Button title="Повторить" onPress={load} />
+        <Pressable style={styles.retryButton} onPress={() => void load()}>
+          <Text style={styles.retryText}>Повторить</Text>
+        </Pressable>
       </View>
     );
   }
@@ -81,5 +83,7 @@ const styles = StyleSheet.create({
   filterTextSelected: { color: "#fff", fontWeight: "600" },
   center: { marginTop: 40 },
   error: { textAlign: "center", color: "#c0392b", padding: 16 },
+  retryButton: { alignSelf: "center", backgroundColor: "#6a3df0", borderRadius: 10, paddingHorizontal: 20, paddingVertical: 11 },
+  retryText: { color: "#fff", fontWeight: "700" },
   empty: { textAlign: "center", color: "#666", padding: 24 },
 });
