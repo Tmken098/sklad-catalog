@@ -30,7 +30,9 @@ class ProductOut(BaseModel):
     unit: str
     image_url: str | None
     in_stock: bool
+    stock_quantity: int
     category_id: int
+    category_name: str
 
 
 class ProductCreate(BaseModel):
@@ -40,6 +42,7 @@ class ProductCreate(BaseModel):
     unit: str = Field(default="шт", min_length=1, max_length=20)
     image_url: str | None = Field(default=None, max_length=300)
     in_stock: bool = True
+    stock_quantity: int = Field(default=0, ge=0)
     category_id: int
 
 
@@ -50,12 +53,13 @@ class ProductUpdate(BaseModel):
     unit: str | None = Field(default=None, min_length=1, max_length=20)
     image_url: str | None = Field(default=None, max_length=300)
     in_stock: bool | None = None
+    stock_quantity: int | None = Field(default=None, ge=0)
     category_id: int | None = None
 
     @model_validator(mode="after")
     def reject_null_required_fields(self):
         required_fields = {
-            "name", "description", "price", "unit", "in_stock", "category_id"
+            "name", "description", "price", "unit", "in_stock", "category_id", "stock_quantity"
         }
         for field in required_fields & self.model_fields_set:
             if getattr(self, field) is None:
@@ -68,10 +72,44 @@ class AdminLoginIn(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
 
 
+class ClientCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    phone: str = Field(min_length=7, max_length=50)
+    address: str = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def normalize(self):
+        self.name = self.name.strip()
+        self.phone = self.phone.strip()
+        self.address = self.address.strip()
+        if not self.name or not self.address or not re.fullmatch(r"\+?[0-9() .-]{7,50}", self.phone) or sum(c.isdigit() for c in self.phone) < 7:
+            raise ValueError("Укажите имя, адрес и корректный номер телефона")
+        return self
+
+
+class ClientLoginIn(BaseModel):
+    phone: str = Field(min_length=7, max_length=50)
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class ClientOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    phone: str
+    address: str
+    created_at: datetime
+
+
 class AdminTokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int
+
+
+class ClientTokenOut(AdminTokenOut):
+    client: ClientOut
 
 
 class ImageUploadOut(BaseModel):

@@ -99,6 +99,8 @@ export default function ProductScreen() {
             <Text style={styles.unit}> / {product.unit}</Text>
           </Text>
           <Text style={styles.name}>{product.name}</Text>
+          <Text style={styles.category}>{product.category_name}</Text>
+          <Text style={styles.availability}>{product.stock_quantity > 0 ? `В наличии: ${product.stock_quantity} ${product.unit}` : "Нет в наличии"}</Text>
 
           <Text style={styles.sectionTitle}>Описание</Text>
           <Text style={styles.description}>
@@ -122,7 +124,7 @@ export default function ProductScreen() {
 
       {/* Нижняя панель, всегда на виду. Три состояния, как у карточки. */}
       <View style={[styles.bottomBar, { paddingBottom: 12 + insets.bottom }]}>
-        {!product.in_stock ? (
+        {product.stock_quantity <= 0 ? (
           <Text style={styles.outOfStock}>Нет в наличии</Text>
         ) : quantity === 0 ? (
           <Pressable
@@ -171,6 +173,8 @@ const styles = StyleSheet.create({
   price: { fontSize: 28, fontWeight: "700" },
   unit: { fontSize: 16, fontWeight: "400", color: "#777" },
   name: { fontSize: 20, marginTop: 8 },
+  availability: { fontSize: 15, color: "#555", marginTop: 8 },
+  category: { fontSize: 14, color: "#6a3df0", marginTop: 4 },
   sectionTitle: { fontSize: 17, fontWeight: "700", marginTop: 24 },
   description: { fontSize: 16, color: "#444", marginTop: 8, lineHeight: 22 },
   adminActions: { gap: 10, marginTop: 28, marginBottom: 20 },

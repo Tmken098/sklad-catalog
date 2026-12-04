@@ -76,7 +76,7 @@ function OrderCard({ order }: { order: AdminOrderSummary }) {
 }
 
 export default function OrdersScreen() {
-  const { token } = useSession();
+  const { token, role } = useSession();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<OrderStatus | null>(null);
   const [page, setPage] = useState<AdminOrderPage | null>(null);
@@ -86,7 +86,7 @@ export default function OrdersScreen() {
   const generation = useRef(0);
 
   const reload = useCallback(async () => {
-    if (!token) return;
+    if (!token || role !== "admin") return;
     const currentGeneration = ++generation.current;
     setLoading(true);
     setError("");
@@ -105,7 +105,7 @@ export default function OrdersScreen() {
     } finally {
       if (currentGeneration === generation.current) setLoading(false);
     }
-  }, [search, status, token]);
+  }, [search, status, token, role]);
 
   useEffect(() => {
     const timer = setTimeout(() => { void reload(); }, 250);
@@ -122,7 +122,7 @@ export default function OrdersScreen() {
   }, [reload]);
 
   async function loadMore() {
-    if (!token || !page || loading || loadingMore || page.items.length >= page.total_count) return;
+    if (!token || role !== "admin" || !page || loading || loadingMore || page.items.length >= page.total_count) return;
     const currentGeneration = generation.current;
     setLoadingMore(true);
     try {
@@ -150,6 +150,7 @@ export default function OrdersScreen() {
   }
 
   const orders = page?.items ?? [];
+  if (role !== "admin" || !token) return null;
   return (
     <View style={styles.screen}>
       <FlatList

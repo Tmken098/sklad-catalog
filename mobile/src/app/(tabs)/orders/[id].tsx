@@ -48,7 +48,7 @@ function downloadBlob(blob: Blob, id: number) {
 export default function AdminOrderDetailScreen() {
   const { id: rawId } = useLocalSearchParams<{ id: string }>();
   const orderId = Number(rawId);
-  const { token } = useSession();
+  const { token, role } = useSession();
   const [order, setOrder] = useState<AdminOrderDetail | null>(null);
   const [loadedOrderId, setLoadedOrderId] = useState<number | null>(null);
   const [reloadVersion, setReloadVersion] = useState(0);
@@ -61,7 +61,7 @@ export default function AdminOrderDetailScreen() {
     void Promise.resolve()
       .then(() => {
         if (active) setError("");
-        if (!token || !Number.isSafeInteger(orderId) || orderId <= 0) {
+        if (!token || role !== "admin" || !Number.isSafeInteger(orderId) || orderId <= 0) {
           throw new Error("Некорректный номер заявки.");
         }
         return fetchAdminOrder(token, orderId);
@@ -76,7 +76,7 @@ export default function AdminOrderDetailScreen() {
       })
       .finally(() => { if (active) setLoadedOrderId(orderId); });
     return () => { active = false; };
-  }, [token, orderId, reloadVersion]);
+  }, [token, role, orderId, reloadVersion]);
 
   const loading = loadedOrderId !== orderId;
 
@@ -86,7 +86,7 @@ export default function AdminOrderDetailScreen() {
   }
 
   async function selectStatus(status: OrderStatus) {
-    if (!token || !order || status === order.status || savingStatus) return;
+    if (!token || role !== "admin" || !order || status === order.status || savingStatus) return;
     setSavingStatus(true);
     setError("");
     try {
@@ -101,7 +101,7 @@ export default function AdminOrderDetailScreen() {
   }
 
   async function openPdf(mode: "open" | "share") {
-    if (!token || !order || pdfBusy) return;
+    if (!token || role !== "admin" || !order || pdfBusy) return;
     setPdfBusy(mode);
     setError("");
     try {
@@ -149,6 +149,7 @@ export default function AdminOrderDetailScreen() {
   }
 
   const activeStatus = statusOptions.find((item) => item.value === order.status)!;
+  if (role !== "admin" || !token) return null;
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <View style={styles.card}>

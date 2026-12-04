@@ -19,12 +19,15 @@ export type Product = {
   unit: string;
   image_url: string | null;
   in_stock: boolean;
+  stock_quantity: number;
   category_id: number;
+  category_name: string;
 };
 
 export type Category = { id: number; name: string };
 
-export type ProductInput = Omit<Product, "id" | "price"> & { price: string };
+export type ProductInput = Omit<Product, "id" | "price" | "category_name"> & { price: string };
+export type Client = { id: number; name: string; phone: string; address: string; created_at: string };
 
 export type OrderReceipt = {
   id: number;
@@ -146,6 +149,47 @@ export async function adminLogin(username: string, password: string): Promise<st
   return result.access_token;
 }
 
+export async function clientLogin(phone: string, password: string): Promise<{ token: string; client: Client }> {
+  const response = await fetch(`${API_URL}/client/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone, password }) });
+  if (!response.ok) throw await requestError(response);
+  const result: { access_token: string; client: Client } = await response.json();
+  return { token: result.access_token, client: result.client };
+}
+
+export async function validateClientSession(token: string): Promise<void> {
+  const response = await fetch(`${API_URL}/client/me`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!response.ok) throw await requestError(response);
+}
+
+export async function fetchAdminClients(token: string, search = ""): Promise<Client[]> {
+  const response = await fetch(`${API_URL}/admin/clients?search=${encodeURIComponent(search)}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!response.ok) throw await requestError(response);
+  return response.json();
+}
+
+export async function createAdminClient(token: string, payload: Omit<Client, "id" | "created_at">): Promise<Client> {
+  const response = await fetch(`${API_URL}/admin/clients`, { method: "POST", headers: adminHeaders(token), body: JSON.stringify(payload) });
+  if (!response.ok) throw await requestError(response);
+  return response.json();
+}
+
+export async function deleteAdminClient(token: string, id: number): Promise<void> {
+  const response = await fetch(`${API_URL}/admin/clients/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
+  if (!response.ok) throw await requestError(response);
+}
+
+export async function fetchMyProfile(token: string): Promise<Client> {
+  const response = await fetch(`${API_URL}/client/me`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!response.ok) throw await requestError(response);
+  return response.json();
+}
+
+export async function fetchMyOrders(token: string): Promise<AdminOrderDetail[]> {
+  const response = await fetch(`${API_URL}/client/orders`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!response.ok) throw await requestError(response);
+  return response.json();
+}
+
 export async function validateAdminSession(token: string): Promise<void> {
   const response = await fetch(`${API_URL}/admin/me`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -224,12 +268,14 @@ export async function createOrder(
   phone: string,
   items: { product_id: number; quantity: number }[],
   idempotencyKey: string,
+  token: string,
 ): Promise<OrderReceipt> {
   const response = await fetch(`${API_URL}/orders`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "Idempotency-Key": idempotencyKey,
+      Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({ client_name: clientName, phone, items }),
   });

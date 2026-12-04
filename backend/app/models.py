@@ -35,10 +35,16 @@ class Product(Base):
     unit: Mapped[str] = mapped_column(String(20), default="шт")  # шт, упак, кг...
     image_url: Mapped[str | None] = mapped_column(String(300), default=None)
     in_stock: Mapped[bool] = mapped_column(default=True)  # есть ли на складе
+    stock_quantity: Mapped[int] = mapped_column(default=1, nullable=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # ForeignKey (внешний ключ) = "ссылка на строку в другой таблице".
     category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
 
     category: Mapped[Category] = relationship(back_populates="products")
+
+    @property
+    def category_name(self) -> str:
+        return self.category.name
 
 
 class Order(Base):
@@ -47,6 +53,7 @@ class Order(Base):
     __tablename__ = "orders"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), nullable=True)
     shop_name: Mapped[str] = mapped_column(String(200))
     phone: Mapped[str] = mapped_column(String(50))
     comment: Mapped[str] = mapped_column(Text, default="")
@@ -63,6 +70,7 @@ class Order(Base):
     items: Mapped[list["OrderItem"]] = relationship(
         back_populates="order", cascade="all, delete-orphan"
     )
+    client: Mapped["Client | None"] = relationship(back_populates="orders")
 
 
 Index("ix_orders_idempotency_key", Order.idempotency_key, unique=True)
@@ -75,7 +83,7 @@ class OrderItem(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"))
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
     quantity: Mapped[int]
     # Копии на момент заказа: если дядя потом поменяет цену или название,
     # старые заказы должны остаться такими, какими их увидел покупатель.
@@ -84,3 +92,17 @@ class OrderItem(Base):
 
     order: Mapped[Order] = relationship(back_populates="items")
     product: Mapped[Product] = relationship()
+
+
+class Client(Base):
+    __tablename__ = "clients"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    phone: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    phone_normalized: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    address: Mapped[str] = mapped_column(Text)
+    password_hash: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    orders: Mapped[list[Order]] = relationship(back_populates="client")

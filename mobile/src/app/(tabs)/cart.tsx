@@ -25,6 +25,7 @@ import type { CartLine } from "../../cart/CartContext";
 import QuantityStepper from "../../components/QuantityStepper";
 import { CURRENCY } from "../../config";
 import { formatCents, toCents } from "../../money";
+import { useSession } from "../../auth/SessionContext";
 
 // Одна строка корзины. Вынесена в отдельный компонент, чтобы список ниже
 // читался легко.
@@ -70,6 +71,7 @@ function CartRow({ line }: { line: CartLine }) {
 }
 
 export default function CartScreen() {
+  const { token, client } = useSession();
   const { lines, positionsCount, totalCents, clear } = useCart();
   const [checkoutVisible, setCheckoutVisible] = useState(false);
   const [clientName, setClientName] = useState("");
@@ -88,8 +90,8 @@ export default function CartScreen() {
   }
 
   async function submitOrder() {
-    const normalizedName = clientName.trim();
-    const normalizedPhone = phone.trim();
+    const normalizedName = client?.name ?? clientName.trim();
+    const normalizedPhone = client?.phone ?? phone.trim();
     const phoneDigits = normalizedPhone.replace(/\D/g, "");
     if (normalizedName.length < 2) {
       setFormError("Введите имя клиента (не менее 2 символов).");
@@ -114,6 +116,7 @@ export default function CartScreen() {
         normalizedPhone,
         lines.map(({ product, quantity }) => ({ product_id: product.id, quantity })),
         idempotencyKey.current!,
+        token ?? "",
       );
       clear();
       setCheckoutVisible(false);
@@ -200,30 +203,16 @@ export default function CartScreen() {
                 <Text style={styles.closeButtonText}>×</Text>
               </Pressable>
             </View>
-            <Text style={styles.inputLabel}>Имя клиента</Text>
-            <TextInput
-              value={clientName}
-              onChangeText={setClientName}
-              placeholder="Например, Айжан"
-              maxLength={200}
-              autoCapitalize="words"
-              returnKeyType="next"
-              style={styles.input}
-              editable={!submitting}
-              accessibilityLabel="Имя клиента"
-            />
-            <Text style={styles.inputLabel}>Номер телефона</Text>
-            <TextInput
-              value={phone}
-              onChangeText={setPhone}
-              placeholder="+996 555 123 456"
-              keyboardType="phone-pad"
-              maxLength={30}
-              returnKeyType="done"
-              style={styles.input}
-              editable={!submitting}
-              accessibilityLabel="Номер телефона"
-            />
+            {client ? (
+              <Text style={styles.inputLabel}>Заявка будет оформлена от имени {client.name} ({client.phone}).</Text>
+            ) : (
+              <>
+                <Text style={styles.inputLabel}>Имя клиента</Text>
+                <TextInput value={clientName} onChangeText={setClientName} placeholder="Имя клиента" maxLength={200} autoCapitalize="words" returnKeyType="next" style={styles.input} editable={!submitting} accessibilityLabel="Имя клиента" />
+                <Text style={styles.inputLabel}>Номер телефона</Text>
+                <TextInput value={phone} onChangeText={setPhone} placeholder="+996 555 123 456" keyboardType="phone-pad" maxLength={30} returnKeyType="done" style={styles.input} editable={!submitting} accessibilityLabel="Номер телефона" />
+              </>
+            )}
             {formError ? <Text style={styles.formError}>{formError}</Text> : null}
             <Pressable
               style={[styles.confirmButton, submitting && styles.submittingButton]}

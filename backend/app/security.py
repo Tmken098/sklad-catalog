@@ -58,9 +58,13 @@ def verify_password(password: str, encoded: str) -> bool:
 
 
 def create_admin_token(username: str, secret: bytes) -> str:
+    return create_token(username, "admin", secret)
+
+
+def create_token(subject: str, role: str, secret: bytes) -> str:
     header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
     payload = _b64url(json.dumps(
-        {"sub": username, "role": "admin", "exp": int(time.time()) + TOKEN_TTL_SECONDS},
+        {"sub": subject, "role": role, "exp": int(time.time()) + TOKEN_TTL_SECONDS},
         separators=(",", ":"),
     ).encode())
     signing_input = f"{header}.{payload}".encode("ascii")
@@ -97,3 +101,48 @@ def require_admin(
     except (ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError):
         raise HTTPException(status_code=401, detail="Сессия истекла или недействительна") from None
     return username
+
+
+def _decode_token(token: str, expected_role: str) -> dict:
+    _username, _password_hash, secret = _settings()
+    try:
+        if len(token) > 4096:
+            raise ValueError()
+        header_part, payload_part, signature_part = token.split(".", 2)
+        header = json.loads(base64.urlsafe_b64decode(header_part + "=" * (-len(header_part) % 4)))
+        if header != {"alg": "HS256", "typ": "JWT"}:
+            raise ValueError()
+        expected = _b64url(hmac.new(secret, f"{header_part}.{payload_part}".encode("ascii"), hashlib.sha256).digest())
+        if not hmac.compare_digest(signature_part, expected):
+            raise ValueError()
+        payload = json.loads(base64.urlsafe_b64decode(payload_part + "=" * (-len(payload_part) % 4)))
+        if payload.get("role") != expected_role or int(payload.get("exp", 0)) <= int(time.time()):
+            raise ValueError()
+        return payload
+    except (ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError, AttributeError):
+        raise HTTPException(status_code=401, detail="Сессия истекла или недействительна") from None
+
+
+def require_client(credentials: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> int:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status_code=401, detail="Требуется вход клиента")
+    try:
+        return int(_decode_token(credentials.credentials, "client")["sub"])
+    except (KeyError, ValueError):
+        raise HTTPException(status_code=401, detail="Сессия истекла или недействительна") from None
+
+
+def require_order_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> tuple[str, int | str]:
+    """Orders can be submitted by an authenticated client or by the admin."""
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status_code=401, detail="Войдите, чтобы оформить заявку")
+    try:
+        claims = _decode_token(credentials.credentials, "client")
+        return "client", int(claims["sub"])
+    except (HTTPException, KeyError, ValueError):
+        pass
+    claims = _decode_token(credentials.credentials, "admin")
+    username, _password_hash, _secret = _settings()
+    if not hmac.compare_digest(str(claims.get("sub", "")), username):
+        raise HTTPException(status_code=401, detail="Сессия истекла или недействительна")
+    return "admin", username

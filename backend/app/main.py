@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Upload
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func, inspect, or_, select, text
+from sqlalchemy import case, func, inspect, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -26,6 +26,10 @@ from .security import (
     create_admin_token,
     require_admin,
     verify_password,
+    hash_password,
+    create_token,
+    require_client,
+    require_order_user,
 )
 
 ORDER_PDF_DIR = BASE_DIR / "private" / "order-pdfs"
@@ -49,6 +53,14 @@ def migrate_order_schema(database_engine=engine):
             connection.execute(text("ALTER TABLE orders ADD COLUMN phone_search VARCHAR(50)"))
         if "pdf_path" not in order_columns:
             connection.execute(text("ALTER TABLE orders ADD COLUMN pdf_path VARCHAR(500)"))
+        product_columns = {column["name"] for column in inspect(connection).get_columns("products")}
+        if "stock_quantity" not in product_columns:
+            connection.execute(text("ALTER TABLE products ADD COLUMN stock_quantity INTEGER NOT NULL DEFAULT 0"))
+            connection.execute(text("UPDATE products SET stock_quantity=CASE WHEN in_stock THEN 1 ELSE 0 END"))
+        if "deleted_at" not in product_columns:
+            connection.execute(text("ALTER TABLE products ADD COLUMN deleted_at DATETIME"))
+        if "client_id" not in order_columns:
+            connection.execute(text("ALTER TABLE orders ADD COLUMN client_id INTEGER REFERENCES clients(id)"))
         old_rows = connection.execute(text(
             "SELECT id, shop_name, phone FROM orders "
             "WHERE client_name_search IS NULL OR phone_search IS NULL"
@@ -63,6 +75,26 @@ def migrate_order_schema(database_engine=engine):
                 "phone": re.sub(r"\D", "", phone or ""),
             })
         connection.execute(text("UPDATE orders SET status='completed' WHERE status='done'"))
+        category_names = ["Инструмент", "Хоз. вещи", "Перчатки"]
+        for category_name in category_names:
+            exists = connection.execute(text("SELECT id FROM categories WHERE name=:name"), {"name": category_name}).first()
+            if not exists:
+                connection.execute(text("INSERT INTO categories (name) VALUES (:name)"), {"name": category_name})
+        destinations = {name: connection.execute(text("SELECT id FROM categories WHERE name=:name"), {"name": name}).scalar() for name in category_names}
+        legacy = connection.execute(text("SELECT id,name FROM categories WHERE name NOT IN (:a,:b,:c)"), {"a": category_names[0], "b": category_names[1], "c": category_names[2]}).all()
+        for old_id, old_name in legacy:
+            lowered = old_name.casefold()
+            destination = destinations["Перчатки"] if "перчат" in lowered else destinations["Инструмент"] if "инструмент" in lowered else destinations["Хоз. вещи"]
+            connection.execute(text("UPDATE products SET category_id=:new WHERE category_id=:old"), {"new": destination, "old": old_id})
+            connection.execute(text("DELETE FROM categories WHERE id=:old"), {"old": old_id})
+        tool_id = destinations["Инструмент"]
+        glove_id = destinations["Перчатки"]
+        for product_id, product_name in connection.execute(text("SELECT id,name FROM products")).all():
+            normalized_name = (product_name or "").casefold()
+            if "перчат" in normalized_name:
+                connection.execute(text("UPDATE products SET category_id=:category WHERE id=:id"), {"category": glove_id, "id": product_id})
+            elif any(word in normalized_name for word in ("шуруп", "дрель", "молоток", "инструмент")):
+                connection.execute(text("UPDATE products SET category_id=:category WHERE id=:id"), {"category": tool_id, "id": product_id})
         connection.execute(text(
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_orders_idempotency_key "
             "ON orders (idempotency_key)"
@@ -109,7 +141,7 @@ def list_products(
     db: Session = Depends(get_db),
 ):
     """Список товаров с необязательным фильтром и поиском."""
-    query = select(models.Product).order_by(models.Product.name)
+    query = select(models.Product).where(models.Product.deleted_at.is_(None)).order_by(models.Product.name)
     if category_id is not None:
         query = query.where(models.Product.category_id == category_id)
     products = db.scalars(query).all()
@@ -126,7 +158,7 @@ def list_products(
 def get_product(product_id: int, db: Session = Depends(get_db)):
     """Один товар по id."""
     product = db.get(models.Product, product_id)
-    if product is None:
+    if product is None or product.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Товар не найден")
     return product
 
@@ -151,6 +183,71 @@ def admin_login(data: schemas.AdminLoginIn):
 def admin_session(username: str = Depends(require_admin)):
     """Подтвердить, что сохранённая сессия администратора ещё действительна."""
     return {"username": username, "role": "admin"}
+
+
+def _safe_client(client: models.Client) -> schemas.ClientOut:
+    return schemas.ClientOut.model_validate(client)
+
+
+@app.post("/admin/clients", response_model=schemas.ClientOut, status_code=201)
+def create_client(data: schemas.ClientCreate, db: Session = Depends(get_db), _admin: str = Depends(require_admin)):
+    normalized_phone = re.sub(r"\D", "", data.phone)
+    existing = db.scalar(select(models.Client.id).where(models.Client.phone_normalized == normalized_phone))
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="Клиент с таким номером телефона уже существует")
+    client = models.Client(name=data.name, phone=data.phone, phone_normalized=normalized_phone, address=data.address, password_hash=hash_password(normalized_phone))
+    db.add(client)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Клиент с таким номером телефона уже существует") from None
+    db.refresh(client)
+    return _safe_client(client)
+
+
+@app.get("/admin/clients", response_model=list[schemas.ClientOut])
+def list_clients(search: str | None = Query(default=None, max_length=100), db: Session = Depends(get_db), _admin: str = Depends(require_admin)):
+    clients = db.scalars(select(models.Client).where(models.Client.deleted_at.is_(None)).order_by(models.Client.name)).all()
+    needle = (search or "").strip().casefold()
+    if needle:
+        clients = [c for c in clients if needle in c.name.casefold() or needle in c.phone.casefold()]
+    return [_safe_client(c) for c in clients]
+
+
+@app.delete("/admin/clients/{client_id}", status_code=204)
+def delete_client(client_id: int, db: Session = Depends(get_db), _admin: str = Depends(require_admin)):
+    client = db.get(models.Client, client_id)
+    if client is None or client.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Клиент не найден")
+    if db.scalar(select(models.Order.id).where(models.Order.client_id == client_id).limit(1)) is not None:
+        raise HTTPException(status_code=409, detail="У клиента есть история заявок, удалить его нельзя")
+    client.deleted_at = models.datetime.now()
+    db.commit()
+
+
+@app.post("/client/login", response_model=schemas.ClientTokenOut)
+def client_login(data: schemas.ClientLoginIn, db: Session = Depends(get_db)):
+    normalized = re.sub(r"\D", "", data.phone)
+    client = db.scalar(select(models.Client).where(models.Client.phone_normalized == normalized, models.Client.deleted_at.is_(None)))
+    if client is None or not verify_password(re.sub(r"\D", "", data.password), client.password_hash):
+        raise HTTPException(status_code=401, detail="Неверный номер телефона или пароль")
+    _username, _pw, secret = _settings()
+    return schemas.ClientTokenOut(access_token=create_token(str(client.id), "client", secret), expires_in=TOKEN_TTL_SECONDS, client=_safe_client(client))
+
+
+@app.get("/client/me", response_model=schemas.ClientOut)
+def client_me(client_id: int = Depends(require_client), db: Session = Depends(get_db)):
+    client = db.get(models.Client, client_id)
+    if client is None or client.deleted_at is not None:
+        raise HTTPException(status_code=401, detail="Учётная запись недоступна")
+    return _safe_client(client)
+
+
+@app.get("/client/orders", response_model=list[schemas.OrderDetailOut])
+def client_orders(client_id: int = Depends(require_client), db: Session = Depends(get_db)):
+    orders = db.scalars(select(models.Order).options(selectinload(models.Order.items)).where(models.Order.client_id == client_id).order_by(models.Order.created_at.desc())).all()
+    return [_order_detail(order) for order in orders]
 
 
 @app.post("/admin/images", response_model=schemas.ImageUploadOut, status_code=201)
@@ -181,7 +278,9 @@ def create_product(
 ):
     if db.get(models.Category, data.category_id) is None:
         raise HTTPException(status_code=400, detail="Категория не найдена")
-    product = models.Product(**data.model_dump())
+    values = data.model_dump()
+    values["in_stock"] = values["stock_quantity"] > 0
+    product = models.Product(**values)
     db.add(product)
     db.commit()
     db.refresh(product)
@@ -206,6 +305,11 @@ def update_product(
         raise HTTPException(status_code=400, detail="Категория не найдена")
     for field, value in updates.items():
         setattr(product, field, value)
+    if "stock_quantity" in updates:
+        product.in_stock = product.stock_quantity > 0
+    elif "in_stock" in updates:
+        product.stock_quantity = max(product.stock_quantity, 1) if product.in_stock else 0
+        product.in_stock = product.stock_quantity > 0
     db.commit()
     db.refresh(product)
     return product
@@ -220,17 +324,17 @@ def delete_product(
     product = db.get(models.Product, product_id)
     if product is None:
         raise HTTPException(status_code=404, detail="Товар не найден")
-    order_item_id = db.scalar(
-        select(models.OrderItem.id)
-        .where(models.OrderItem.product_id == product_id)
-        .limit(1)
-    )
-    if order_item_id is not None:
+    active_item = db.scalar(select(models.OrderItem.id).join(models.Order).where(
+        models.OrderItem.product_id == product_id,
+        models.Order.status.in_(["new", "processing"]),
+    ).limit(1))
+    if active_item is not None:
         raise HTTPException(
             status_code=409,
-            detail="Нельзя удалить товар, который уже входит в заявку",
+            detail="Нельзя удалить товар из активной заявки",
         )
-    db.delete(product)
+    # Keep historical snapshots intact while allowing deletion of the product.
+    product.deleted_at = models.datetime.now()
     db.commit()
 
 
@@ -329,6 +433,7 @@ def create_order(
     data: schemas.OrderIn,
     db: Session = Depends(get_db),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    principal: tuple[str, int | str] = Depends(require_order_user),
 ):
     """Сохранить заявку с ценами из БД, затем сформировать PDF и отправить почту."""
     if idempotency_key is not None:
@@ -350,16 +455,47 @@ def create_order(
     products = {
         product.id: product
         for product in db.scalars(select(models.Product).where(
-            models.Product.id.in_([item.product_id for item in data.items])
+            models.Product.id.in_([item.product_id for item in data.items]),
+            models.Product.deleted_at.is_(None),
         )).all()
     }
     missing = [item.product_id for item in data.items if item.product_id not in products]
     if missing:
         raise HTTPException(status_code=400, detail=f"Товар {missing[0]} не найден")
 
+    role, subject = principal
+    client = db.get(models.Client, int(subject)) if role == "client" else None
+    if role == "client" and (client is None or client.deleted_at is not None):
+        raise HTTPException(status_code=401, detail="Учётная запись недоступна")
+    if client is not None and re.sub(r"\D", "", data.phone) != re.sub(r"\D", "", client.phone):
+        raise HTTPException(status_code=403, detail="Номер заявки не совпадает с учётной записью")
+    if client is None:
+        client = db.scalar(select(models.Client).where(
+            models.Client.phone_normalized == re.sub(r"\D", "", data.phone),
+            models.Client.deleted_at.is_(None),
+        ))
+    # Check availability for a useful error, then atomically decrement each row.
+    for requested_item in data.items:
+        product = products[requested_item.product_id]
+        if product.stock_quantity < requested_item.quantity:
+            raise HTTPException(status_code=409, detail=f"Недостаточно товара «{product.name}» на складе")
+    for requested_item in data.items:
+        product = products[requested_item.product_id]
+        result = db.execute(update(models.Product).where(
+            models.Product.id == product.id,
+            models.Product.deleted_at.is_(None),
+            models.Product.stock_quantity >= requested_item.quantity,
+        ).values(
+            stock_quantity=models.Product.stock_quantity - requested_item.quantity,
+            in_stock=case((models.Product.stock_quantity - requested_item.quantity > 0, True), else_=False),
+        ))
+        if result.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status_code=409, detail=f"Недостаточно товара «{product.name}» на складе")
     order = models.Order(
-        shop_name=data.client_name or data.shop_name or "",
-        phone=data.phone,
+        client_id=client.id if client else None,
+        shop_name=client.name if client else (data.client_name or data.shop_name or ""),
+        phone=client.phone if client else data.phone,
         comment=data.comment,
         idempotency_key=idempotency_key,
         request_hash=_request_hash(data) if idempotency_key else None,
@@ -470,7 +606,7 @@ def _order_detail(order: models.Order) -> schemas.OrderDetailOut:
         total_quantity=sum(item.quantity for item in order.items),
         total_amount=_order_total(order),
         items=[schemas.OrderDetailItemOut(
-            product_id=item.product_id,
+            product_id=item.product_id or 0,
             product_name=item.product_name,
             product_image_url=item.product.image_url if item.product else None,
             quantity=item.quantity,
@@ -510,6 +646,21 @@ def update_admin_order_status(
     )
     if order is None:
         raise HTTPException(status_code=404, detail="Заявка не найдена")
+    was_cancelled = order.status == "cancelled"
+    will_cancel = data.status == "cancelled"
+    if will_cancel and not was_cancelled:
+        for item in order.items:
+            if item.product is not None:
+                item.product.stock_quantity += item.quantity
+                item.product.in_stock = True
+    elif was_cancelled and data.status in {"new", "processing"}:
+        for item in order.items:
+            if item.product is not None and item.product.stock_quantity < item.quantity:
+                raise HTTPException(status_code=409, detail=f"Недостаточно товара «{item.product_name}» для возобновления заявки")
+        for item in order.items:
+            if item.product is not None:
+                item.product.stock_quantity -= item.quantity
+                item.product.in_stock = item.product.stock_quantity > 0
     order.status = data.status
     db.commit()
     db.refresh(order)

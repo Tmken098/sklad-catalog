@@ -51,8 +51,11 @@ export default function ProductCard({ product }: Props) {
         <Text style={styles.name} numberOfLines={2}>
           {product.name}
         </Text>
+        <Text style={styles.category}>{product.category_name}</Text>
 
-        {!product.in_stock ? (
+        <Text style={styles.unit}>{product.stock_quantity > 0 ? `В наличии: ${product.stock_quantity} ${product.unit}` : "Нет в наличии"}</Text>
+
+        {product.stock_quantity <= 0 ? (
           <Text style={styles.outOfStock}>Нет в наличии</Text>
         ) : quantity === 0 ? (
           <Pressable
@@ -90,6 +93,7 @@ const styles = StyleSheet.create({
   price: { fontSize: 17, fontWeight: "700" },
   unit: { fontSize: 13, fontWeight: "400", color: "#777" },
   name: { fontSize: 14, color: "#333", marginTop: 4, minHeight: 36 },
+  category: { color: "#6a3df0", fontSize: 12, marginTop: 2 },
   outOfStock: { color: "#c0392b", marginTop: 10, paddingVertical: 9 },
   addButton: {
     marginTop: 10,

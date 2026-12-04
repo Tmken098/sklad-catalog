@@ -98,6 +98,8 @@ export default function TabsLayout() {
           ),
         }}
       />
+      <Tabs.Screen name="clients" options={{ title: "Клиенты", href: role === "admin" && token ? "/clients" : null, tabBarIcon: ({ color, size, focused }) => <Ionicons name={focused ? "people" : "people-outline"} size={size} color={color as string} /> }} />
+      <Tabs.Screen name="profile" options={{ title: "Личный кабинет", href: role === "client" ? "/profile" : null, tabBarIcon: ({ color, size, focused }) => <Ionicons name={focused ? "person" : "person-outline"} size={size} color={color as string} /> }} />
     </Tabs>
   );
 }

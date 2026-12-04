@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import create_engine, func, inspect, select, text
 from sqlalchemy.orm import sessionmaker
 
@@ -43,6 +44,7 @@ class OrderFlowTests(unittest.TestCase):
                 price="12.50",
                 unit="шт",
                 in_stock=True,
+                stock_quantity=100,
                 category_id=category.id,
             ))
             db.add(models.Product(
@@ -51,6 +53,7 @@ class OrderFlowTests(unittest.TestCase):
                 price="5.25",
                 unit="м",
                 in_stock=True,
+                stock_quantity=100,
                 category_id=category.id,
             ))
             db.commit()
@@ -88,7 +91,7 @@ class OrderFlowTests(unittest.TestCase):
         with self.Session() as db, patch(
             "app.main.send_order_email", side_effect=OSError("test mail outage")
         ) as send:
-            first = main.create_order(request, db, "test-idempotency-key")
+            first = main.create_order(request, db, "test-idempotency-key", ("admin", "test-admin"))
             self.assertEqual(first.total_amount, 40.75)
             self.assertTrue(first.pdf_generated)
             self.assertFalse(first.email_sent)
@@ -99,7 +102,7 @@ class OrderFlowTests(unittest.TestCase):
         saved_pdf = Path(self.temp_dir.name) / "private" / "pdfs" / "order_000001.pdf"
         self.assertTrue(saved_pdf.is_file())
         with self.Session() as db, patch("app.main.send_order_email") as send:
-            retry = main.create_order(request, db, "test-idempotency-key")
+            retry = main.create_order(request, db, "test-idempotency-key", ("admin", "test-admin"))
             self.assertEqual(retry.id, first.id)
             self.assertTrue(retry.email_sent)
             send.assert_called_once()
@@ -113,21 +116,22 @@ class OrderFlowTests(unittest.TestCase):
 
     def test_reused_key_with_different_order_is_rejected(self):
         with self.Session() as db, patch("app.main.send_order_email"):
-            first = main.create_order(self.make_request(), db, "same-key")
+            first = main.create_order(self.make_request(), db, "same-key", ("admin", "test-admin"))
             changed = self.make_request(phone="+996 700 000 000")
             with self.assertRaises(HTTPException) as error:
-                main.create_order(changed, db, "same-key")
+                main.create_order(changed, db, "same-key", ("admin", "test-admin"))
             self.assertEqual(error.exception.status_code, 409)
             self.assertEqual(first.total_amount, 40.75)
         self.assertEqual(self.order_count(), 1)
 
     def test_admin_search_pagination_detail_status_and_saved_pdf(self):
         with self.Session() as db, patch("app.main.send_order_email"):
-            created = main.create_order(self.make_request(), db, "admin-view-key")
+            created = main.create_order(self.make_request(), db, "admin-view-key", ("admin", "test-admin"))
             newer = main.create_order(
                 self.make_request(client_name="Бакыт", phone="+996 700 555 555"),
                 db,
                 None,
+                ("admin", "test-admin"),
             )
             product = db.get(models.Product, 1)
             product.price = "99.00"
@@ -199,9 +203,65 @@ class OrderFlowTests(unittest.TestCase):
         with self.Session() as db:
             request = self.make_request(items=[schemas.OrderItemIn(product_id=999, quantity=1)])
             with self.assertRaises(HTTPException) as error:
-                main.create_order(request, db, "missing-product-key")
+                main.create_order(request, db, "missing-product-key", ("admin", "test-admin"))
             self.assertEqual(error.exception.status_code, 400)
         self.assertEqual(self.order_count(), 0)
+
+    def test_client_auth_is_hashed_scoped_and_role_protected(self):
+        with patch.dict(os.environ, {
+            "ADMIN_USERNAME": "admin",
+            "ADMIN_PASSWORD_HASH": main.hash_password("admin-password"),
+            "ADMIN_TOKEN_SECRET": "test-secret-that-is-longer-than-32-bytes",
+        }), self.Session() as db:
+            client = main.create_client(schemas.ClientCreate(
+                name="Айжан", phone="+996 555 123 456", address="Бишкек"
+            ), db, "test-admin")
+            saved = db.get(models.Client, client.id)
+            self.assertNotEqual(saved.password_hash, client.phone)
+            logged_in = main.client_login(schemas.ClientLoginIn(
+                phone="996555123456", password="996555123456"
+            ), db)
+            credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=logged_in.access_token)
+            self.assertEqual(main.require_client(credentials), client.id)
+            with self.assertRaises(HTTPException) as error:
+                require_admin(credentials)
+            self.assertEqual(error.exception.status_code, 401)
+            self.assertEqual(main.list_clients("АЙЖАН", db, "test-admin")[0].id, client.id)
+            with self.assertRaises(HTTPException) as duplicate:
+                main.create_client(schemas.ClientCreate(
+                    name="Дубликат", phone="996 (555) 123-456", address="Бишкек"
+                ), db, "test-admin")
+            self.assertEqual(duplicate.exception.status_code, 409)
+            second = main.create_client(schemas.ClientCreate(
+                name="Бакыт", phone="+996 700 111 222", address="Ош"
+            ), db, "test-admin")
+            with patch("app.main.send_order_email"):
+                main.create_order(self.make_request(), db, "client-order-key", ("client", client.id))
+            self.assertEqual(len(main.client_orders(client.id, db)), 1)
+            self.assertEqual(main.client_orders(second.id, db), [])
+            with self.assertRaises(HTTPException) as has_history:
+                main.delete_client(client.id, db, "test-admin")
+            self.assertEqual(has_history.exception.status_code, 409)
+            main.delete_client(second.id, db, "test-admin")
+            self.assertIsNotNone(db.get(models.Client, second.id).deleted_at)
+            self.assertIsNone(db.get(models.Client, client.id).deleted_at)
+
+    def test_product_delete_blocks_active_orders_and_preserves_closed_history(self):
+        with self.Session() as db, patch("app.main.send_order_email"):
+            order = main.create_order(self.make_request(items=[
+                schemas.OrderItemIn(product_id=1, quantity=2),
+            ]), db, "stock-delete-key", ("admin", "test-admin"))
+            self.assertEqual(db.get(models.Product, 1).stock_quantity, 98)
+            with self.assertRaises(HTTPException) as blocked:
+                main.delete_product(1, db, "test-admin")
+            self.assertEqual(blocked.exception.status_code, 409)
+            saved = db.get(models.Order, order.id)
+            saved.status = "completed"
+            db.commit()
+            main.delete_product(1, db, "test-admin")
+            self.assertIsNotNone(db.get(models.Product, 1).deleted_at)
+            self.assertEqual(saved.items[0].product_name, "Гайка М8")
+            self.assertEqual(saved.items[0].price, 12.50)
 
     def test_pdf_contains_cyrillic_font_and_spans_multiple_a4_pages(self):
         order = models.Order(

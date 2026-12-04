@@ -8,7 +8,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -39,7 +38,7 @@ export default function ProductFormScreen() {
   const [imageUrl, setImageUrl] = useState("");
   const [selectedImage, setSelectedImage] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [uploadedImagePath, setUploadedImagePath] = useState<string | null>(null);
-  const [inStock, setInStock] = useState(true);
+  const [stockQuantity, setStockQuantity] = useState("0");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,7 +61,7 @@ export default function ProductFormScreen() {
           setPrice(product.price);
           setUnit(product.unit);
           setImageUrl(product.image_url ?? "");
-          setInStock(product.in_stock);
+          setStockQuantity(String(product.stock_quantity));
           setCategoryId(product.category_id);
         }
       } catch (error) {
@@ -116,6 +115,7 @@ export default function ProductFormScreen() {
       Alert.alert("Проверьте поля", "Укажите название, положительную цену, единицу измерения и категорию.");
       return;
     }
+    if (!/^\d+$/.test(stockQuantity) || !Number.isSafeInteger(Number(stockQuantity))) { Alert.alert("Проверьте количество", "Укажите целое неотрицательное число."); return; }
     if (!token) {
       await signOut();
       return;
@@ -141,7 +141,8 @@ export default function ProductFormScreen() {
       price: normalizedPrice,
       unit: unit.trim(),
       image_url: savedImagePath,
-      in_stock: inStock,
+      in_stock: Number(stockQuantity) > 0,
+      stock_quantity: Number(stockQuantity),
       category_id: categoryId,
     };
     try {
@@ -228,7 +229,7 @@ export default function ProductFormScreen() {
         <Text style={styles.hint}>На сервере пока нет категорий. Добавьте категорию в базу данных, затем повторите.</Text>
       ) : (
         <View style={styles.categories}>
-          {categories.map((category) => (
+          {categories.filter((category) => ["Инструмент", "Хоз. вещи", "Перчатки"].includes(category.name)).map((category) => (
             <Pressable
               key={category.id}
               style={[styles.category, category.id === categoryId && styles.categorySelected]}
@@ -241,8 +242,8 @@ export default function ProductFormScreen() {
       )}
 
       <View style={styles.stockRow}>
-        <Text style={styles.stockLabel}>Есть в наличии</Text>
-        <Switch value={inStock} onValueChange={setInStock} trackColor={{ true: "#6a3df0" }} />
+        <Text style={styles.stockLabel}>Количество на складе</Text>
+        <TextInput style={[styles.input, { width: 100 }]} value={stockQuantity} onChangeText={setStockQuantity} keyboardType="number-pad" />
       </View>
 
       <Pressable style={[styles.saveButton, busy && styles.disabled]} onPress={() => void save()} disabled={busy}>

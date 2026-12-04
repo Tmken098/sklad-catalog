@@ -54,6 +54,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   // несколько раз, каждое нажатие увидит результат предыдущего.
   function increase(product: Product) {
     setLines((prev) => {
+      const current = prev.find((line) => line.product.id === product.id)?.quantity ?? 0;
+      if (current >= product.stock_quantity) return prev;
       const exists = prev.some((l) => l.product.id === product.id);
       if (!exists) return [...prev, { product, quantity: 1 }]; // [...prev, x] = копия + x
       return prev.map((l) =>
